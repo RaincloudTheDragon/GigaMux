@@ -159,9 +159,24 @@ Farm `.ffconcat` lists use **basenames** (chunks next to the list) so Linux work
 | Only chunk software | on | HW opaque paths stay single-task; software/alpha still chunk |
 | Chunk QSV color (multi-QSV) | off | Hybrid only: also split QSV color IVF when Chunk encode is on |
 
-Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` only force `-y` when rebuilding a bad/missing file. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive; Esc cancels remaining jobs after the in-flight POST.
+Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` only force `-y` when rebuilding a bad/missing file. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive.
 
 ## Cancel
+
+### Submit batch (Esc)
+
+While GigaMux is building argv / `POST`ing a batch:
+
+| Esc | Behavior |
+| --- | --- |
+| **Once** | Soft cancel — finish the in-flight item (build + POST if already started), then skip the rest |
+| **Twice** | Hard abort — UI frees immediately; abandon the current item (no finish-current) and skip remaining |
+
+Session log notes the soft request (`Esc again aborts now`) and the hard abort. Soft cancel is not re-logged on every Esc after the first.
+
+This only stops **local submit**; jobs already accepted by Manager keep running until cancelled there (Farm panel / Manager UI).
+
+### Worker / Manager job cancel
 
 Workers poll ~10s, then kill the `exec` child. A few seconds of continued encode after Cancel is normal.
 

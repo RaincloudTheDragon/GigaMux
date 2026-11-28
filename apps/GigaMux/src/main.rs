@@ -543,6 +543,8 @@ struct GigaMuxApp {
     busy: bool,
     job: Option<JobKind>,
     cancel: Arc<AtomicBool>,
+    /// Second Esc during Flamenco submit: abandon the in-flight item (don't finish current build/POST).
+    cancel_force: Arc<AtomicBool>,
     event_rx: Option<Receiver<AppEvent>>,
     /// Check results viewport (severity tree + selective purge).
     pending_check: Option<CheckResultsWindow>,
@@ -679,19 +681,6 @@ const AUTO_VMAF_RETRY_CAUGHT_UP: Duration = Duration::from_secs(60 * 60);
 const DELETE_UNDO_CAP: usize = 50;
 /// Pointer travel before a press becomes a marquee instead of a click.
 const BOX_SELECT_SLOP: f32 = 5.0;
-
-/// True when `pos` is over egui’s vertical scrollbar hit strip for a [`ScrollArea`] whose outer rect is `outer`.
-/// Floating bars overlay the content, so marquee must ignore this strip or a bar drag also starts a selection.
-fn pointer_on_v_scroll_bar(ui: &egui::Ui, outer: egui::Rect, pos: egui::Pos2) -> bool {
-    let scroll = ui.spacing().scroll;
-    // Match egui’s bar sense width (`bar_width`), not the thin idle floating stroke.
-    let w = scroll.bar_width + scroll.bar_outer_margin;
-    let strip = egui::Rect::from_x_y_ranges(
-        egui::Rangef::new(outer.max.x - w, outer.max.x),
-        outer.y_range(),
-    );
-    strip.contains(pos)
-}
 
 /// In-progress drag rectangle for multi-select in a folder list.
 struct BoxSelect {
@@ -1058,6 +1047,7 @@ impl GigaMuxApp {
             busy: false,
             job: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            cancel_force: Arc::new(AtomicBool::new(false)),
             event_rx: None,
             pending_check: None,
             auto_vmaf_armed: false,
@@ -2927,7 +2917,6 @@ impl GigaMuxApp {
             for &b in &TestBatch::ALL {
                 self.prefs.slot_mut(b).maxrate_override_k = d.slot(b).maxrate_override_k;
                 self.prefs.slot_mut(b).cq_override = d.slot(b).cq_override;
-                self.prefs.slot_mut(b).no_b_frames = d.slot(b).no_b_frames;
             }
             self.maxrate_override_edit = Default::default();
             self.cq_override_edit = Default::default();
@@ -3110,7 +3099,8 @@ impl GigaMuxApp {
         priority: i32,
     ) {
         let priority = priority.clamp(FARM_JOB_PRIORITY_MIN, FARM_JOB_PRIORITY_MAX);
-        if self.busy {
+        // busy OR a draining submit thread (double-Esc frees busy but keeps event_rx until Done).
+        if self.busy || self.event_rx.is_some() {
             return;
         }
         let url = self.prefs.flamenco_manager_url.trim().to_string();
@@ -3222,7 +3212,9 @@ impl GigaMuxApp {
         let total = work.len();
 
         self.cancel.store(false, Ordering::Relaxed);
+        self.cancel_force.store(false, Ordering::Relaxed);
         let cancel = Arc::clone(&self.cancel);
+        let cancel_force = Arc::clone(&self.cancel_force);
         let (tx, rx) = mpsc::channel();
         self.busy = true;
         self.job = Some(JobKind::FarmSubmit);
@@ -3248,8 +3240,17 @@ impl GigaMuxApp {
             let mut skipped = 0usize;
             let mut failed = 0usize;
             let mut script_hint: Option<String> = None;
+            // Double-Esc: stop before the next heavy step / POST (soft Esc still finishes the current item).
+            let force_abort = || cancel_force.load(Ordering::Relaxed);
 
             for (i, (name, test_batch, slot)) in work.into_iter().enumerate() {
+                if force_abort() {
+                    let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                        "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                            .into(),
+                    )));
+                    break;
+                }
                 if cancel.load(Ordering::Relaxed) {
                     let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
                         "Flamenco submit: cancelled — remaining jobs skipped".into(),
@@ -3342,6 +3343,14 @@ impl GigaMuxApp {
                 };
                 let exe = exe_owned.as_deref();
 
+                if force_abort() {
+                    let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                        "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                            .into(),
+                    )));
+                    break;
+                }
+
                 if is_hybrid {
                     let job_built = match build_farm_hybrid_job(&req) {
                         Ok(j) => j,
@@ -3360,6 +3369,13 @@ impl GigaMuxApp {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| job_built.final_output.display().to_string());
                     if job_built.final_output.is_file() {
+                        if force_abort() {
+                            let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                                "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                                    .into(),
+                            )));
+                            break;
+                        }
                         let check = resolve_flamenco_check_exe(&check_exe, &scripts_dir_owned);
                         match farm_submit_existing_deliver(
                             farm_vmaf,
@@ -3434,6 +3450,13 @@ impl GigaMuxApp {
                     };
                     job.set_submit_paused(submit_paused);
                     job.set_priority(priority);
+                    if force_abort() {
+                        let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                            "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                                .into(),
+                        )));
+                        break;
+                    }
                     match submit_job(&url, &job) {
                         Ok(id) => {
                             let color_n = job_built.color_tasks.len();
@@ -3485,6 +3508,13 @@ impl GigaMuxApp {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| job_built.final_output.display().to_string());
                     if job_built.final_output.is_file() {
+                        if force_abort() {
+                            let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                                "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                                    .into(),
+                            )));
+                            break;
+                        }
                         let check = resolve_flamenco_check_exe(&check_exe, &scripts_dir_owned);
                         match farm_submit_existing_deliver(
                             farm_vmaf,
@@ -3563,6 +3593,13 @@ impl GigaMuxApp {
                     };
                     job.set_submit_paused(submit_paused);
                     job.set_priority(priority);
+                    if force_abort() {
+                        let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                            "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                                .into(),
+                        )));
+                        break;
+                    }
                     match submit_job(&url, &job) {
                         Ok(id) => {
                             let paused_note = if submit_paused { " (paused)" } else { "" };
@@ -3617,6 +3654,13 @@ impl GigaMuxApp {
                     .unwrap_or_else(|| cmd.output.display().to_string());
                 // Never replace an existing deliver; VMAF-only when Farm VMAF ≠ Off.
                 if cmd.output.is_file() {
+                    if force_abort() {
+                        let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                            "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                                .into(),
+                        )));
+                        break;
+                    }
                     let check = resolve_flamenco_check_exe(&check_exe, &scripts_dir_owned);
                     match farm_submit_existing_deliver(
                         farm_vmaf,
@@ -3683,6 +3727,13 @@ impl GigaMuxApp {
                 };
                 job.set_submit_paused(submit_paused);
                 job.set_priority(priority);
+                if force_abort() {
+                    let _ = tx.send(AppEvent::FarmSubmit(FarmSubmitEvent::Log(
+                        "Flamenco submit: cancelled immediately — abandoned current and remaining"
+                            .into(),
+                    )));
+                    break;
+                }
                 match submit_job(&url, &job) {
                     Ok(id) => {
                         let paused_note = if submit_paused { " (paused)" } else { "" };
@@ -4446,7 +4497,11 @@ impl GigaMuxApp {
 
     /// Encode all inputs, or only `only_name` when set (context-menu selection).
     fn start_encode(&mut self, only_name: Option<String>) {
-        if self.busy || self.delete_queue.is_some() || self.history_nav.is_some() {
+        if self.busy
+            || self.event_rx.is_some()
+            || self.delete_queue.is_some()
+            || self.history_nav.is_some()
+        {
             return;
         }
         if !self.folders_configured() {
@@ -4527,9 +4582,22 @@ impl GigaMuxApp {
                 self.push_session("cancel requested…");
             }
             Some(JobKind::FarmSubmit) => {
-                // Finish the in-flight HTTP POST, then skip remaining names.
-                self.cancel.store(true, Ordering::Relaxed);
-                self.push_session("Flamenco submit: cancel requested (finishing current job)…");
+                if self.cancel.load(Ordering::Relaxed) {
+                    // Second Esc: free the UI now; worker abandons the in-flight item (no finish-current).
+                    self.cancel_force.store(true, Ordering::Relaxed);
+                    self.cancel.store(true, Ordering::Relaxed);
+                    self.busy = false;
+                    self.job = None;
+                    self.encode_progress = None;
+                    // Keep event_rx so FarmSubmitDone / late logs still drain.
+                    self.push_session("Flamenco submit: cancelled immediately");
+                } else {
+                    // First Esc: finish the current build/POST, then skip remaining names.
+                    self.cancel.store(true, Ordering::Relaxed);
+                    self.push_session(
+                        "Flamenco submit: cancel requested (finishing current job; Esc again aborts now)…",
+                    );
+                }
             }
             Some(JobKind::Check) | None => {}
         }
@@ -6936,7 +7004,7 @@ impl GigaMuxApp {
         ui.horizontal(|ui| {
             self.ui_use_hardware_checkbox(ui, batch, |s| s.save_targets());
             self.ui_maxrate_override(ui, batch);
-            // CQ / no_b_frames stay prefs-only (advanced); not exposed in the shell UI.
+            // CQ stays prefs-only (advanced); not exposed in the shell UI.
         });
         self.ui_slot_gpu_picker(ui, batch);
         if let Some(warn) = self.chroma_convert_warning_for(batch) {
@@ -7424,8 +7492,6 @@ impl GigaMuxApp {
         id_salt: &str,
     ) {
         // Wheel scrolls; primary-drag is marquee (ScrollSource drag defaults to touch-only).
-        // Capture outer rect before show; floating scrollbars overlay this and must not start a marquee.
-        let scroll_outer = ui.available_rect_before_wrap();
         egui::ScrollArea::vertical()
             .id_salt(id_salt)
             .auto_shrink([false, false])
@@ -7810,34 +7876,25 @@ impl GigaMuxApp {
                     )
                 });
 
-                // Begin marquee on primary press inside this list only (not on the scrollbar).
+                // Begin marquee on primary press inside this list only.
                 if pressed {
                     if let Some(pos) = pointer.filter(|p| list_rect.contains(*p)) {
-                        if pointer_on_v_scroll_bar(ui, scroll_outer, pos) {
-                            // Bar drag owns the gesture; drop any stale press tracking for this list.
-                            if self.box_select.as_ref().is_some_and(|b| {
-                                b.side == side && b.list_id == id_salt && !b.active
-                            }) {
-                                self.box_select = None;
-                            }
+                        let on_row = row_rects.iter().any(|(_, r)| r.contains(pos));
+                        let baseline = if additive {
+                            self.selected.clone()
                         } else {
-                            let on_row = row_rects.iter().any(|(_, r)| r.contains(pos));
-                            let baseline = if additive {
-                                self.selected.clone()
-                            } else {
-                                HashSet::new()
-                            };
-                            self.box_select = Some(BoxSelect {
-                                side,
-                                list_id: id_salt.to_string(),
-                                origin: pos,
-                                current: pos,
-                                additive,
-                                baseline,
-                                active: false,
-                                started_on_row: on_row,
-                            });
-                        }
+                            HashSet::new()
+                        };
+                        self.box_select = Some(BoxSelect {
+                            side,
+                            list_id: id_salt.to_string(),
+                            origin: pos,
+                            current: pos,
+                            additive,
+                            baseline,
+                            active: false,
+                            started_on_row: on_row,
+                        });
                     }
                 }
 
@@ -8601,7 +8658,7 @@ impl GigaMuxApp {
     }
 
     /// Encode tab: hardware, GPU, maxrate, peak ceiling (active test slots when test mode).
-    /// CQ / no_b_frames are prefs-only (advanced); not shown here.
+    /// CQ is prefs-only (advanced); not shown here.
     fn ui_settings_encode(&mut self, ui: &mut egui::Ui) {
         if self.prefs.test_mode {
             let batches: Vec<TestBatch> = self.prefs.active_batches().to_vec();
