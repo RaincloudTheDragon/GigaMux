@@ -33,7 +33,10 @@ pub use encode::{
     write_farm_ffconcat, write_farm_hybrid_ffconcats, EncodeEvent, EncodeOptions, FarmChunkedJob,
     FarmEncodeRequest, FarmFfmpegCommand, FarmHybridEncodeTask, FarmHybridJob,
 };
-pub use ffmpeg_active::{active_ffmpeg_pid, kill_process_tree, ActiveFfmpegGuard};
+pub use ffmpeg_active::{
+    active_ffmpeg_pid, begin_tool_shutdown, install_kill_on_close_job, kill_process_tree,
+    ActiveFfmpegGuard,
+};
 pub use flamenco::{
     cancel_exec_mode_for_manager_version, check_exe_from_deploy_scripts_dir, cleanup_farm_probe_out_dir,
     delete_probe_pin_tags, delete_worker_tag, deploy_gigamux_js, deploy_gigamux_manager,

@@ -662,7 +662,7 @@ fn probe_last_video_pts(
         args.extend(["-read_intervals", iv]);
     }
     args.extend(["-show_entries", "packet=pts_time", "-of", "csv=p=0"]);
-    match Command::new("ffprobe").args(&args).output() {
+    match crate::ffmpeg_active::command_output(Command::new("ffprobe").args(&args)) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
             // libaom choking on NVENC level indices floods stderr and stalls — treat as unreadable.
@@ -759,29 +759,28 @@ fn decode_tail_frames(path: &Path, declared_dur_s: f64, window_s: f64) -> Option
     let path_s = path.to_string_lossy();
     let ss_s = format!("{ss:.6}");
     let win_s = format!("{win:.6}");
-    let out = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-v",
-            "error",
-            "-stats",
-            "-ss",
-            &ss_s,
-            "-i",
-            path_s.as_ref(),
-            "-t",
-            &win_s,
-            "-map",
-            "0:v:0",
-            "-f",
-            "null",
-            "-",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .ok()?;
+    let out = crate::ffmpeg_active::command_output(
+        Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-v",
+                "error",
+                "-stats",
+                "-ss",
+                &ss_s,
+                "-i",
+                path_s.as_ref(),
+                "-t",
+                &win_s,
+                "-map",
+                "0:v:0",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdin(Stdio::null()),
+    )
+    .ok()?;
     let err = String::from_utf8_lossy(&out.stderr);
     let frames = parse_ffmpeg_frame_count(&err)?;
     Some((frames, count_nal_lines(&err)))

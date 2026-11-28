@@ -52,19 +52,17 @@ const ALPHA_PIX_FMTS: &[&str] = &[
 
 /// Run ffprobe JSON for format + streams + chapters.
 pub fn file_info(path: &Path) -> Result<Value, String> {
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-show_chapters",
-            path.to_str().ok_or("non-utf8 path")?,
-        ])
-        .output()
-        .map_err(|e| format!("ffprobe failed to start: {e}"))?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffprobe").args([
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-show_chapters",
+        path.to_str().ok_or("non-utf8 path")?,
+    ]))
+    .map_err(|e| format!("ffprobe failed to start: {e}"))?;
     if !out.status.success() {
         // `-v quiet` often yields empty stderr (e.g. moov-not-found mid-encode).
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -400,20 +398,18 @@ pub fn audio_codec_name(info: &Value) -> String {
 }
 
 fn stream_bitrate_bps(path: &Path, stream_spec: &str) -> Option<u64> {
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            stream_spec,
-            "-show_entries",
-            "stream=bit_rate",
-            "-of",
-            "default=nw=1:nk=1",
-            path.to_str()?,
-        ])
-        .output()
-        .ok()?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffprobe").args([
+        "-v",
+        "error",
+        "-select_streams",
+        stream_spec,
+        "-show_entries",
+        "stream=bit_rate",
+        "-of",
+        "default=nw=1:nk=1",
+        path.to_str()?,
+    ]))
+    .ok()?;
     let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let n: u64 = raw.parse().ok()?;
     (n > 0).then_some(n)
@@ -425,22 +421,20 @@ fn packet_bitrate_bps(path: &Path, stream_spec: &str, seconds: u32, start_s: f64
     } else {
         format!("%+{seconds}")
     };
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            stream_spec,
-            "-read_intervals",
-            &interval,
-            "-show_entries",
-            "packet=size",
-            "-of",
-            "csv=p=0",
-            path.to_str()?,
-        ])
-        .output()
-        .ok()?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffprobe").args([
+        "-v",
+        "error",
+        "-select_streams",
+        stream_spec,
+        "-read_intervals",
+        &interval,
+        "-show_entries",
+        "packet=size",
+        "-of",
+        "csv=p=0",
+        path.to_str()?,
+    ]))
+    .ok()?;
     let mut total: u64 = 0;
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let line = line.trim().trim_end_matches(',');
@@ -460,22 +454,20 @@ fn peak_bps_in_region(path: &Path, stream_spec: &str, start_s: f64, region_s: f6
     } else {
         format!("%+{region_s}")
     };
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            stream_spec,
-            "-read_intervals",
-            &interval,
-            "-show_entries",
-            "packet=pts_time,size",
-            "-of",
-            "csv=p=0",
-            path.to_str()?,
-        ])
-        .output()
-        .ok()?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffprobe").args([
+        "-v",
+        "error",
+        "-select_streams",
+        stream_spec,
+        "-read_intervals",
+        &interval,
+        "-show_entries",
+        "packet=pts_time,size",
+        "-of",
+        "csv=p=0",
+        path.to_str()?,
+    ]))
+    .ok()?;
     let mut buckets: HashMap<i64, u64> = HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let parts: Vec<&str> = line.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
@@ -1242,18 +1234,16 @@ fn thumbnail_hybrid_planes(color: &Path, alpha: &Path, seek: f64) -> Result<Rgba
 }
 
 fn run_ffmpeg_rgba_stdout(args: &[&str]) -> Result<RgbaThumb, String> {
-    let out = Command::new("ffmpeg")
-        .args(args)
-        .output()
-        .map_err(|e| format!("ffmpeg thumb: {e}"))?;
+    let out =
+        crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
+            .map_err(|e| format!("ffmpeg thumb: {e}"))?;
     parse_ffmpeg_rgba_stdout(out)
 }
 
 fn run_ffmpeg_rgba_stdout_owned(args: &[String]) -> Result<RgbaThumb, String> {
-    let out = Command::new("ffmpeg")
-        .args(args)
-        .output()
-        .map_err(|e| format!("ffmpeg thumb: {e}"))?;
+    let out =
+        crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
+            .map_err(|e| format!("ffmpeg thumb: {e}"))?;
     parse_ffmpeg_rgba_stdout(out)
 }
 
@@ -1368,9 +1358,7 @@ pub fn audio_bitrate_k(path: &Path) -> u32 {
 /// Check ffmpeg/ffprobe are on PATH.
 pub fn require_tools() -> Result<(), String> {
     for tool in ["ffmpeg", "ffprobe"] {
-        Command::new(tool)
-            .arg("-version")
-            .output()
+        crate::ffmpeg_active::command_output(Command::new(tool).arg("-version"))
             .map_err(|_| format!("{tool} not found on PATH"))?;
     }
     Ok(())

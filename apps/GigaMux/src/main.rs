@@ -65,7 +65,9 @@ use gigamux_core::flamenco::{
     FARM_JOB_PRIORITY_DEFAULT, FARM_JOB_PRIORITY_MAX, FARM_JOB_PRIORITY_MIN, FARM_VMAF_JOB_PRIORITY,
 };
 use gigamux_core::wants_qsv_alpha_hybrid;
-use gigamux_core::ffmpeg_active::{active_ffmpeg_pid, kill_process_tree};
+use gigamux_core::ffmpeg_active::{
+    active_ffmpeg_pid, begin_tool_shutdown, install_kill_on_close_job, kill_process_tree,
+};
 use gigamux_core::vmaf::{
     hide_vmaf_sidecars, libvmaf_available, purge_unused_vmaf_sidecars, read_vmaf_sidecar, run_vmaf,
     vmaf_sidecar_path, VmafEvent, VmafReport,
@@ -146,6 +148,8 @@ impl EncodeProgress {
 }
 
 fn main() -> eframe::Result<()> {
+    // Windows: job KILL_ON_JOB_CLOSE so preview ffmpeg/ffprobe die if the process exits without unwinding.
+    install_kill_on_close_job();
     // Adobe-style: Alt held while launching → ask to purge prefs (before the window eats focus).
     let ask_purge_prefs = alt_held_at_launch();
     eframe::run_native(
@@ -11679,6 +11683,11 @@ impl eframe::App for GigaMuxApp {
     }
 
     fn on_exit(&mut self) {
+        // Stop preview workers from starting new probes; tree-kill in-flight ffprobe/ffmpeg (and encode root).
+        self.cache_gen.fetch_add(1, Ordering::Relaxed);
+        self.resume_ffmpeg_if_suspended();
+        self.cancel.store(true, Ordering::Relaxed);
+        begin_tool_shutdown();
         let _ = prefs::save(&self.prefs);
         self.save_preview_cache_to_disk();
     }
