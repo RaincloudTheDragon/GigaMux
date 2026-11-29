@@ -41,7 +41,8 @@ impl HasDisplayHandle for NativeDialogParent {
 use gigamux_core::check::{
     check_issue_category, check_issue_severity, delete_issue_outputs, integrity_blocked_outputs,
     is_chunk_filename, issue_has_deletable_output, list_media, permanent_delete_file,
-    restore_trashed_file, run_check, trash_file, CheckIssue, CheckReport, CheckSeverity,
+    check_pair_stem, restore_trashed_file, run_check, trash_file, CheckIssue, CheckReport,
+    CheckSeverity,
 };
 use gigamux_core::chunk::{chunk_time_range, farm_auto_chunks, FARM_CHUNK_MAX};
 use gigamux_core::encode::{
@@ -5844,6 +5845,19 @@ impl GigaMuxApp {
         }
     }
 
+    /// Pair stems for selection-scoped Check (`None` = whole folders, same as VMAF with no selection).
+    fn check_stems_for_selection(&self) -> Option<HashSet<String>> {
+        if self.selected.is_empty() {
+            return None;
+        }
+        Some(
+            self.selected_names_ordered()
+                .into_iter()
+                .map(|n| check_pair_stem(&n))
+                .collect(),
+        )
+    }
+
     fn start_check(&mut self) {
         if self.busy {
             return;
@@ -5858,13 +5872,18 @@ impl GigaMuxApp {
         let input = self.prefs.input_dir.clone();
         let output = self.prefs.output_dir.clone();
         let slots = self.prefs.check_vmaf_slots();
+        let only_stems = self.check_stems_for_selection();
         let (tx, rx) = mpsc::channel();
         self.busy = true;
         self.job = Some(JobKind::Check);
         self.event_rx = Some(rx);
-        self.push_session("Check started…");
+        if let Some(ref stems) = only_stems {
+            self.push_session(format!("Check started (selection: {} stem{})…", stems.len(), if stems.len() == 1 { "" } else { "s" }));
+        } else {
+            self.push_session("Check started…");
+        }
         thread::spawn(move || {
-            let result = run_check(&input, &output, &slots);
+            let result = run_check(&input, &output, &slots, only_stems.as_ref());
             let _ = tx.send(AppEvent::CheckDone(result));
         });
     }
@@ -6157,7 +6176,7 @@ impl GigaMuxApp {
             let send_log = |msg: String| {
                 let _ = tx_ev.send(AppEvent::Vmaf(VmafEvent::Log(msg)));
             };
-            let check = match run_check(&input, &output, &slots) {
+            let check = match run_check(&input, &output, &slots, None) {
                 Ok(r) => r,
                 Err(e) => {
                     send_log(format!("auto VMAF: check failed — {e}"));
@@ -7733,6 +7752,39 @@ impl GigaMuxApp {
                                 }
                             }
                             {
+                                let multi = self.is_selected(side, &name) && self.selected.len() > 1;
+                                let check_label = if multi {
+                                    format!("Check selection ({})", self.selected.len())
+                                } else {
+                                    "Check this file".into()
+                                };
+                                let folders_ok = self.folders_configured();
+                                let check_disabled = if self.busy {
+                                    "Wait for the current job to finish"
+                                } else if !folders_ok {
+                                    "Set both input and output folders first"
+                                } else {
+                                    ""
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !self.busy && folders_ok,
+                                        egui::Button::new(check_label),
+                                    )
+                                    .on_hover_text(
+                                        "Integrity for this selection (paired stems, including chunks)",
+                                    )
+                                    .on_disabled_hover_text(check_disabled)
+                                    .clicked()
+                                {
+                                    if !self.is_selected(side, &name) {
+                                        self.select_file(side, name.clone());
+                                    }
+                                    self.start_check();
+                                    ui.close();
+                                }
+                            }
+                            {
                                 let vmaf_ok = self.vmaf_available;
                                 let disabled_hint = if !vmaf_ok {
                                     "ffmpeg has no libvmaf filter — install a full build (e.g. gyan.dev full)"
@@ -8062,10 +8114,14 @@ impl GigaMuxApp {
                     }
                 }
                 ui.add_space(6.0);
-                let check = ui.add_enabled(
-                    !self.busy,
-                    egui::Button::new("Check").min_size(egui::vec2(120.0, 28.0)),
-                );
+                let check = ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new("Check").min_size(egui::vec2(120.0, 28.0)),
+                    )
+                    .on_hover_text(
+                        "Integrity for the current selection (paired stems, including chunks), or all files when none selected. Right-click a file → Check this file / selection.",
+                    );
                 if check.clicked() {
                     self.start_check();
                 }

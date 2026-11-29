@@ -65,6 +65,21 @@ pub fn is_hybrid_plane_filename(name: &str) -> bool {
         || lower.ends_with(".vmux.mkv")
 }
 
+/// Pairing stem for selection-scoped Check (strips `testN_`, chunk tags, `.color`/`.alpha`/`.vmux`).
+pub fn check_pair_stem(name: &str) -> String {
+    if let Some((stem, _, _, _)) = parse_chunk_filename(name) {
+        return chunk_deliver_stem(&stem).to_string();
+    }
+    let mut s = pair_stem(name);
+    for suf in [".vmux", ".color", ".alpha"] {
+        if let Some(rest) = s.strip_suffix(suf) {
+            s = rest.to_string();
+            break;
+        }
+    }
+    s
+}
+
 /// Absolute duration slack for farm chunk expects (frame-split rounding).
 /// Keep small: ±0.25s let stale IVF chunks (off by one frame) pass reuse and break concat/remux.
 const CHUNK_DUR_SLACK_S: f64 = 0.05;
@@ -1116,22 +1131,28 @@ fn check_pair_soft_warnings(input_info: &Value, output_info: &Value) -> Vec<Stri
     out
 }
 
-/// Check all input/output pairs under the two folders against `slots`.
+/// Check input/output pairs under the two folders against `slots`.
 /// Non-test: one `(None, targets)` entry. Test mode: `(Some(TestN), targets)` per active batch.
+/// `only_stems`: when set, only pairs whose [`check_pair_stem`] is in the set (UI selection); `None` = whole folders.
 pub fn run_check(
     input_dir: &Path,
     output_dir: &Path,
     slots: &[(Option<TestBatch>, OutputTargets)],
+    only_stems: Option<&HashSet<String>>,
 ) -> Result<CheckReport, String> {
     if !input_dir.is_dir() || !output_dir.is_dir() {
-        return Err("input and output directories must both exist".into());
+        return Err("input and output folders must both exist".into());
     }
     if slots.is_empty() {
         return Err("check slots must not be empty".into());
     }
 
-    let input_files = list_named(input_dir, INPUT_EXTS)?;
-    let output_files = list_named(output_dir, OUTPUT_EXTS)?;
+    let mut input_files = list_named(input_dir, INPUT_EXTS)?;
+    let mut output_files = list_named(output_dir, OUTPUT_EXTS)?;
+    if let Some(stems) = only_stems {
+        input_files.retain(|f| stems.contains(&check_pair_stem(f)));
+        output_files.retain(|f| stems.contains(&check_pair_stem(f)));
+    }
     let output_set: HashSet<_> = output_files.iter().cloned().collect();
     let input_stems: HashSet<_> = input_files
         .iter()
@@ -1647,6 +1668,17 @@ mod tests {
         // Idempotent: second pass (or parallel cleanup) must not fail on already-deleted paths.
         cleanup_farm_intermediates(&dir, stem, ext, 2).unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_pair_stem_strips_chunk_and_plane_suffixes() {
+        assert_eq!(check_pair_stem("clip.mp4"), "clip");
+        assert_eq!(check_pair_stem("test2_clip.webm"), "clip");
+        assert_eq!(check_pair_stem("clip.c003of010.mp4"), "clip");
+        assert_eq!(check_pair_stem("clip.color.c001of004.ivf"), "clip");
+        assert_eq!(check_pair_stem("clip.color.ivf"), "clip");
+        assert_eq!(check_pair_stem("clip.alpha.ivf"), "clip");
+        assert_eq!(check_pair_stem("clip.vmux.mkv"), "clip");
     }
 
     #[test]
