@@ -66,7 +66,7 @@ Navigation while Test mode is on (Output list):
 
 ### Check & VMAF
 
-- **Check** probes the current selection (paired stems, including farm chunks), or every file when nothing is selected, and opens a severity tree (High / Medium / Low). Right-click a file for **Check this file** / **Check selection**. Medium findings stay listed with the checkbox off by default.
+- **Check** probes the current selection (paired stems, including farm chunks), or every file when nothing is selected, and opens a severity tree (High / Medium / Low). Right-click a file for **Check selection (pair)** (same idea as **VMAF selection (pair)**). Medium findings stay listed with the checkbox off by default.
 - **VMAF** scores input → output via `libvmaf`. In Test mode it scores each active `testN_*` against the source so you can compare slots.
 
 ### Shortcuts

@@ -5992,7 +5992,7 @@ impl GigaMuxApp {
                 let mut names: Vec<_> = candidates.into_iter().collect();
                 names.sort();
                 self.push_session(format!(
-                    "VMAF skip; already scored: {} (right-click → Re-VMAF)",
+                    "VMAF skip; already scored: {} (right-click → Re-VMAF selection (pair))",
                     names.join(", ")
                 ));
                 return;
@@ -7752,12 +7752,6 @@ impl GigaMuxApp {
                                 }
                             }
                             {
-                                let multi = self.is_selected(side, &name) && self.selected.len() > 1;
-                                let check_label = if multi {
-                                    format!("Check selection ({})", self.selected.len())
-                                } else {
-                                    "Check this file".into()
-                                };
                                 let folders_ok = self.folders_configured();
                                 let check_disabled = if self.busy {
                                     "Wait for the current job to finish"
@@ -7769,7 +7763,7 @@ impl GigaMuxApp {
                                 if ui
                                     .add_enabled(
                                         !self.busy && folders_ok,
-                                        egui::Button::new(check_label),
+                                        egui::Button::new("Check selection (pair)"),
                                     )
                                     .on_hover_text(
                                         "Integrity for this selection (paired stems, including chunks)",
@@ -7792,16 +7786,8 @@ impl GigaMuxApp {
                                     "Wait for the current job to finish"
                                 };
                                 let multi = self.is_selected(side, &name) && self.selected.len() > 1;
-                                let vmaf_label = if multi {
-                                    format!("VMAF selection ({})", self.selected.len())
-                                } else {
-                                    "VMAF this file".into()
-                                };
-                                let revmaf_label = if multi {
-                                    format!("Re-VMAF selection ({})", self.selected.len())
-                                } else {
-                                    "Re-VMAF this file".into()
-                                };
+                                let vmaf_label = "VMAF selection (pair)";
+                                let revmaf_label = "Re-VMAF selection (pair)";
                                 if ui
                                     .add_enabled(
                                         !self.busy && vmaf_ok,
@@ -8103,7 +8089,7 @@ impl GigaMuxApp {
                             egui::Button::new("VMAF").min_size(egui::vec2(120.0, 28.0)),
                         )
                         .on_hover_text(
-                            "libvmaf for the current selection, or all outputs when none selected (skips already-scored). Right-click a file → Re-VMAF to force; right-click this button to farm-VMAF unscored finals. Esc cancels.",
+                            "libvmaf for the current selection, or all outputs when none selected (skips already-scored). Right-click a file → VMAF / Re-VMAF selection (pair); right-click this button to farm-VMAF unscored finals. Esc cancels.",
                         )
                         .on_disabled_hover_text(disabled_hint);
                     if vmaf.clicked() {
@@ -8120,7 +8106,7 @@ impl GigaMuxApp {
                         egui::Button::new("Check").min_size(egui::vec2(120.0, 28.0)),
                     )
                     .on_hover_text(
-                        "Integrity for the current selection (paired stems, including chunks), or all files when none selected. Right-click a file → Check this file / selection.",
+                        "Integrity for the current selection (paired stems, including chunks), or all files when none selected. Right-click a file → Check selection (pair).",
                     );
                 if check.clicked() {
                     self.start_check();
