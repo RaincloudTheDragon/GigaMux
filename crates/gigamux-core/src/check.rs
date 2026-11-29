@@ -430,12 +430,11 @@ pub fn cleanup_farm_intermediates(
 ) -> Result<(), String> {
     let ext = ext.trim_start_matches('.');
     let mut errors = Vec::new();
-    let mut remove = |path: PathBuf| {
-        if path.is_file() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                errors.push(format!("{}: {e}", path.display()));
-            }
-        }
+    // Ignore NotFound: already gone, or a parallel final-check/cleanup (Flamenco soft-fail retry) won the race.
+    let mut remove = |path: PathBuf| match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => errors.push(format!("{}: {e}", path.display())),
     };
     if chunks > 0 {
         for i in 0..chunks {
@@ -465,10 +464,10 @@ pub fn cleanup_farm_intermediates(
     remove(output_dir.join(format!("{stem}.alpha.ivf")));
     // Legacy nested hybrid temp dir (pre-flat layout).
     let hybrid_dir = output_dir.join(format!("{stem}.hybrid"));
-    if hybrid_dir.is_dir() {
-        if let Err(e) = std::fs::remove_dir_all(&hybrid_dir) {
-            errors.push(format!("{}: {e}", hybrid_dir.display()));
-        }
+    match std::fs::remove_dir_all(&hybrid_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => errors.push(format!("{}: {e}", hybrid_dir.display())),
     }
     if errors.is_empty() {
         Ok(())
@@ -1645,6 +1644,8 @@ mod tests {
         assert!(!dir.join("clip.alpha.ivf").exists());
         assert!(!hybrid.exists());
         assert!(dir.join("clip.mp4").exists());
+        // Idempotent: second pass (or parallel cleanup) must not fail on already-deleted paths.
+        cleanup_farm_intermediates(&dir, stem, ext, 2).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
