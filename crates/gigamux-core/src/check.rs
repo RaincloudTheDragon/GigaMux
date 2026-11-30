@@ -110,6 +110,28 @@ fn argv_force_overwrite(argv: &[String]) -> Vec<String> {
     out
 }
 
+/// Failed seeks / NVENC open-fail often leave ~257B–few-KB stubs; treat under 4 KiB as poison for `-n`.
+const CHUNK_STUB_MAX_BYTES: u64 = 4096;
+
+fn is_chunk_stub(path: &Path) -> bool {
+    matches!(file_len(path), Some(n) if n < CHUNK_STUB_MAX_BYTES)
+}
+
+/// Drop a tiny/empty leftover so the next encode is not blocked by submitted `-n`.
+fn remove_chunk_stub(path: &Path, label: &str) -> Result<(), String> {
+    let Some(n) = file_len(path) else {
+        return Ok(());
+    };
+    if n >= CHUNK_STUB_MAX_BYTES {
+        return Ok(());
+    }
+    std::fs::remove_file(path).map_err(|e| {
+        format!("{label}: cannot remove stub {} ({n} bytes): {e}", path.display())
+    })?;
+    eprintln!("{label}: removed stub before encode ({n} bytes) ({})", path.display());
+    Ok(())
+}
+
 /// Reuse a good existing chunk, otherwise encode with `-y` then healthcheck.
 ///
 /// `ffmpeg_argv` is a full argv (leading program name ignored); `ffmpeg_exe` is what actually runs.
@@ -119,20 +141,21 @@ pub fn ensure_chunk_file(
     ffmpeg_exe: &str,
     ffmpeg_argv: &[String],
 ) -> Result<(), String> {
-    // 0-byte stubs (NVENC open-fail after ffmpeg creates the path) must not count as present for `-n`.
-    if path.is_file() && file_len(path) == Some(0) {
-        let _ = std::fs::remove_file(path);
-        eprintln!(
-            "ensure-chunk: removed empty stub before encode ({})",
-            path.display()
-        );
+    // Tiny stubs (bad input `-ss` on fMP4, NVENC open-fail) must not count as present for `-n`.
+    if path.is_file() {
+        remove_chunk_stub(path, "ensure-chunk")?;
     }
     if path.is_file() {
         match check_chunk_file(path, expect_dur_s) {
             Ok(()) => return Ok(()), // reuse existing good chunk
             Err(e) => {
                 // Bad leftover — remove so `-y` encode is unambiguous on odd filesystems.
-                let _ = std::fs::remove_file(path);
+                std::fs::remove_file(path).map_err(|re| {
+                    format!(
+                        "ensure-chunk: cannot remove bad {}: {re} (check was: {e})",
+                        path.display()
+                    )
+                })?;
                 // Surface why we're re-encoding (worker task log).
                 eprintln!("ensure-chunk: re-encode after failed check: {e}");
             }
@@ -216,17 +239,8 @@ pub fn ensure_out_file(
     ffmpeg_exe: &str,
     ffmpeg_argv: &[String],
 ) -> Result<(), String> {
-    if path.is_file() && file_len(path) == Some(0) {
-        std::fs::remove_file(path).map_err(|e| {
-            format!(
-                "ensure-out: cannot remove empty stub {}: {e}",
-                path.display()
-            )
-        })?;
-        eprintln!(
-            "ensure-out: removed empty stub before encode ({})",
-            path.display()
-        );
+    if path.is_file() {
+        remove_chunk_stub(path, "ensure-out")?;
     }
     if path.is_file() {
         match check_chunk_file(path, expect_dur_s) {
@@ -282,8 +296,12 @@ pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("chunk missing: {}", path.display()));
     }
-    if file_len(path) == Some(0) {
-        return Err(format!("chunk empty (0 bytes): {}", path.display()));
+    if is_chunk_stub(path) {
+        let n = file_len(path).unwrap_or(0);
+        return Err(format!(
+            "chunk stub ({n} bytes, <{CHUNK_STUB_MAX_BYTES}): {}",
+            path.display()
+        ));
     }
     if expect_dur_s <= 0.0 {
         return Err(format!("invalid expect_dur {expect_dur_s}"));
@@ -1752,7 +1770,21 @@ frame=  10649 fps=145 q=18.0 Lsize=  1KiB\n";
         let p = dir.join("clip.c001of002.mp4");
         fs::write(&p, b"").unwrap();
         let err = check_chunk_file(&p, 1.0).unwrap_err();
-        assert!(err.contains("chunk empty"), "{err}");
+        assert!(err.contains("chunk stub"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunk_tiny_fmp4_stub_rejected() {
+        // Bad input `-ss` on frag MP4 often leaves ~257B poison files that block `-n`.
+        let dir = std::env::temp_dir().join(format!("gigamux_tiny_stub_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("clip.c002of010.mp4");
+        fs::write(&p, vec![0u8; 257]).unwrap();
+        let err = check_chunk_file(&p, 1.0).unwrap_err();
+        assert!(err.contains("chunk stub"), "{err}");
+        assert!(err.contains("257"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
