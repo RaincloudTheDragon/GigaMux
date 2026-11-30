@@ -241,8 +241,8 @@ fn deliver_path(
     output_dir.join(format!("{file_stem}.{}", container.ext()))
 }
 
-/// OBS Hybrid (`obs1`) or fragmented ISOBMFF (`iso6`); A+V on one demuxer often truncates video.
-fn source_needs_dual_open(info: &serde_json::Value) -> bool {
+/// OBS Hybrid (`obs1`) or fragmented ISOBMFF (`iso6`) — often no usable mfra for input `-ss`.
+fn source_is_fragmented_mp4(info: &serde_json::Value) -> bool {
     let tags = info.pointer("/format/tags");
     let major = tags
         .and_then(|t| t.get("major_brand"))
@@ -254,6 +254,40 @@ fn source_needs_dual_open(info: &serde_json::Value) -> bool {
         .unwrap_or("");
     let brands = format!("{major}{compat}").to_ascii_lowercase();
     brands.contains("obs1") || brands.contains("iso6")
+}
+
+/// OBS Hybrid / frag ISOBMFF; A+V on one demuxer often truncates video.
+fn source_needs_dual_open(info: &serde_json::Value) -> bool {
+    source_is_fragmented_mp4(info)
+}
+
+/// Push `-i` (+ optional `-ss`) for a farm chunk; returns `(rel_start, rel_end)` for trim.
+/// Fragmented sources get accurate `-ss` *after* `-i`; input seek on fMP4 without mfra leaves ~257B stubs.
+fn push_chunk_input(
+    cmd: &mut Vec<String>,
+    input: &Path,
+    tr: &ChunkTrim,
+    accurate_seek: bool,
+) -> (u64, u64) {
+    if accurate_seek {
+        cmd.push("-i".into());
+        cmd.push(input.to_string_lossy().into_owned());
+        if tr.start_frame > 0 {
+            let start_s = tr.start_frame as f64 / tr.fps;
+            cmd.extend(["-ss".into(), format!("{start_s:.6}")]);
+        }
+        (0, tr.frame_count)
+    } else {
+        let pad_frames = ((tr.fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
+        let pre_frame = tr.start_frame.saturating_sub(pad_frames);
+        if pre_frame > 0 {
+            cmd.extend(["-ss".into(), format!("{:.6}", pre_frame as f64 / tr.fps)]);
+        }
+        cmd.push("-i".into());
+        cmd.push(input.to_string_lossy().into_owned());
+        let rel_start = tr.start_frame - pre_frame;
+        (rel_start, rel_start + tr.frame_count)
+    }
 }
 
 /// Append `-c:a` + maps. When `dual_open`, audio/subs come from input #1 (video already mapped from #0).
@@ -710,17 +744,10 @@ fn build_cmd(
             "libvpx".into()
         });
     }
-    // Frame-accurate chunk: rough -ss pad + post-decode trim + hard frame cap.
+    // Frame-accurate chunk: rough input `-ss` pad + trim, or accurate post-`-i` `-ss` on fMP4.
     if let Some(tr) = chunk {
-        let pad_frames = ((tr.fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
-        let pre_frame = tr.start_frame.saturating_sub(pad_frames);
-        if pre_frame > 0 {
-            cmd.extend(["-ss".into(), format!("{:.6}", pre_frame as f64 / tr.fps)]);
-        }
-        cmd.push("-i".into());
-        cmd.push(input.to_string_lossy().into_owned());
-        let rel_start = tr.start_frame - pre_frame;
-        let rel_end = rel_start + tr.frame_count;
+        let accurate = source_is_fragmented_mp4(info);
+        let (rel_start, rel_end) = push_chunk_input(&mut cmd, input, &tr, accurate);
         cmd.extend([
             "-vf".into(),
             format!("trim=start_frame={rel_start}:end_frame={rel_end},setpts=PTS-STARTPTS"),
@@ -2060,15 +2087,8 @@ fn build_hybrid_color_argv_impl(
     }
     let sp = setparams_color_filter(color_meta);
     let filter = if let Some(tr) = chunk {
-        let pad_frames = ((tr.fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
-        let pre_frame = tr.start_frame.saturating_sub(pad_frames);
-        if pre_frame > 0 {
-            cmd.extend(["-ss".into(), format!("{:.6}", pre_frame as f64 / tr.fps)]);
-        }
-        cmd.push("-i".into());
-        cmd.push(input.to_string_lossy().into_owned());
-        let rel_start = tr.start_frame - pre_frame;
-        let rel_end = rel_start + tr.frame_count;
+        let accurate = source_is_fragmented_mp4(info);
+        let (rel_start, rel_end) = push_chunk_input(&mut cmd, input, &tr, accurate);
         format!(
             "[0:v]trim=start_frame={rel_start}:end_frame={rel_end},setpts=PTS-STARTPTS,format=yuva420p,format=nv12{sp}[c]"
         )
@@ -2126,15 +2146,8 @@ fn build_hybrid_alpha_argv_impl(
     }
     let sp = setparams_color_filter(color_meta);
     let filter = if let Some(tr) = chunk {
-        let pad_frames = ((tr.fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
-        let pre_frame = tr.start_frame.saturating_sub(pad_frames);
-        if pre_frame > 0 {
-            cmd.extend(["-ss".into(), format!("{:.6}", pre_frame as f64 / tr.fps)]);
-        }
-        cmd.push("-i".into());
-        cmd.push(input.to_string_lossy().into_owned());
-        let rel_start = tr.start_frame - pre_frame;
-        let rel_end = rel_start + tr.frame_count;
+        let accurate = source_is_fragmented_mp4(info);
+        let (rel_start, rel_end) = push_chunk_input(&mut cmd, input, &tr, accurate);
         format!(
             "[0:v]trim=start_frame={rel_start}:end_frame={rel_end},setpts=PTS-STARTPTS,format=yuva420p,alphaextract,format=yuv420p{sp}[a]"
         )
@@ -2819,6 +2832,62 @@ mod tests {
         assert_eq!(inputs, ["/tmp/in.mp4"]);
         assert!(argv.windows(2).any(|w| w[0] == "-map" && w[1] == "0"));
         assert!(!argv.windows(2).any(|w| w[0] == "-map" && w[1] == "1:a?"));
+    }
+
+    fn farm_chunk_argv(info: &serde_json::Value, start_frame: u64, frame_count: u64) -> Vec<String> {
+        build_cmd(
+            Path::new("/tmp/in.mp4"),
+            Path::new("/tmp/out.c002of010.mp4"),
+            info,
+            false,
+            GpuChoice::Index(0),
+            40000,
+            0,
+            false,
+            false,
+            true,
+            OpaqueVideo::Hevc,
+            OutContainer::Mp4,
+            AlphaVideo::Vp9,
+            OutContainer::Webm,
+            Some(ChunkTrim {
+                start_frame,
+                frame_count,
+                fps: 60.0,
+            }),
+            None,
+            true,
+            false,
+        )
+    }
+
+    #[test]
+    fn farm_chunk_iso6_uses_accurate_ss_after_i() {
+        // Deep input `-ss` on frag MP4 without mfra yields ~257B stubs; seek after `-i`.
+        let info = stub_hevc_aac_info(serde_json::json!({
+            "major_brand": "iso6",
+            "compatible_brands": "iso6isomobs1iso2mp41",
+        }));
+        let argv = farm_chunk_argv(&info, 180_000, 3600);
+        let i_pos = argv.iter().position(|a| a == "-i").expect("-i");
+        let ss_pos = argv.iter().position(|a| a == "-ss").expect("-ss");
+        assert!(ss_pos > i_pos, "accurate -ss must follow -i: {argv:?}");
+        assert!(argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
+        assert!(argv.iter().any(|a| a.contains("trim=start_frame=0:end_frame=3600")));
+    }
+
+    #[test]
+    fn farm_chunk_isom_keeps_input_ss_before_i() {
+        let info = stub_hevc_aac_info(serde_json::json!({
+            "major_brand": "isom",
+            "compatible_brands": "isomiso2mp41",
+        }));
+        let argv = farm_chunk_argv(&info, 180_000, 3600);
+        let i_pos = argv.iter().position(|a| a == "-i").expect("-i");
+        let ss_pos = argv.iter().position(|a| a == "-ss").expect("-ss");
+        assert!(ss_pos < i_pos, "fast input -ss must precede -i: {argv:?}");
+        // Pad before start_frame (CHUNK_SEEK_PAD_S), not exact 3000s.
+        assert!(!argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
     }
 
     #[test]
