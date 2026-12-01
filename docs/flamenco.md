@@ -159,7 +159,7 @@ Farm `.ffconcat` lists use **basenames** (chunks next to the list) so Linux work
 | Only chunk software | on | HW opaque paths stay single-task; software/alpha still chunk |
 | Chunk QSV color (multi-QSV) | off | Hybrid only: also split QSV color IVF when Chunk encode is on |
 
-Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` unlink `<4 KiB` stubs (and other failed leftovers) then force `-y` when rebuilding. Fragmented OBS/`iso6` sources use accurate `-ss` *after* `-i` so deep input seeks do not leave ~257B poison files that soft-fail forever under `-n`. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive.
+Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` unlink `<4 KiB` stubs (and other failed leftovers) then force `-y` when rebuilding. Fragmented OBS/`iso6` sources use accurate `-ss` *after* `-i` (no `trim=start_frame=0`; that combo encodes 0 frames) and bound the window with `-frames:v`/`-t`. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive.
 
 ## Cancel
 
