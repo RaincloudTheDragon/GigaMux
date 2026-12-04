@@ -55,7 +55,7 @@ use gigamux_core::flamenco::{
     cleanup_farm_probe_out_dir, discover_manager, export_worker_yamls, farm_probe_out_dir,
     farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status, fetch_job_tasks,
     fetch_task_log, fetch_workers, flamenco_job_terminal, flamenco_script_hint,
-    infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job,
+    infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job, FarmChunkPrep,
     make_gigamux_encode_job, make_gigamux_hybrid_job, make_gigamux_probe_job,
     make_gigamux_vmaf_job, manager_web_url, merge_farm_probe_dir, normalize_check_exe_path,
     pick_log_task, pin_worker_for_probe, ping_manager, recommend_task_types_from_reports,
@@ -3574,6 +3574,18 @@ impl GigaMuxApp {
                             integrity.vmaf = Some(vmaf);
                         }
                     }
+                    let prep = match (
+                        job_built.prep_argv.as_ref(),
+                        job_built.prep_path.as_ref(),
+                        job_built.prep_expect_dur_s,
+                    ) {
+                        (Some(argv), Some(path), Some(expect_dur)) => Some(FarmChunkPrep {
+                            argv: argv.clone(),
+                            path: path.to_string_lossy().into_owned(),
+                            expect_dur,
+                        }),
+                        _ => None,
+                    };
                     let mut job = match make_gigamux_chunked_job(
                         job_name.clone(),
                         exe,
@@ -3585,6 +3597,7 @@ impl GigaMuxApp {
                         twoway,
                         cancel_exec,
                         Some(integrity),
+                        prep,
                     ) {
                         Ok(j) => j,
                         Err(e) => {

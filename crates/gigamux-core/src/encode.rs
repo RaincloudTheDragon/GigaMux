@@ -163,6 +163,11 @@ pub struct FarmChunkedJob {
     pub chunk_durations_s: Vec<f64>,
     pub bitrate_k: u32,
     pub bitrate_label: String,
+    /// OBS Hybrid / frag ISOBMFF: one stream-copy remux so chunk encodes can use fast input `-ss`.
+    pub prep_argv: Option<Vec<String>>,
+    pub prep_path: Option<PathBuf>,
+    /// Video-stream duration for prep `ensure-out` (reuse good remux on soft-fail).
+    pub prep_expect_dur_s: Option<f64>,
 }
 
 /// One encode stage in a farm QSV+libvpx alpha hybrid job.
@@ -748,21 +753,17 @@ fn build_cmd(
             "libvpx".into()
         });
     }
-    // Frame-accurate chunk: rough input `-ss` pad + trim, or accurate post-`-i` `-ss` on fMP4.
+    // Frame-accurate chunk: padded input `-ss` + trim. Frag OBS sources are remuxed in `build_farm_chunked_job` first (accurate post-`-i` `-ss` made late chunks decode from t=0).
     if let Some(tr) = chunk {
-        let accurate = source_is_fragmented_mp4(info);
-        match push_chunk_input(&mut cmd, input, &tr, accurate) {
-            Some((rel_start, rel_end)) => {
-                cmd.extend([
-                    "-vf".into(),
-                    format!("trim=start_frame={rel_start}:end_frame={rel_end},setpts=PTS-STARTPTS"),
-                ]);
-            }
-            None => {
-                // Accurate `-ss` window; `-frames:v`/`-t` below bound length (no trim=0).
-            }
-        }
-        cmd.extend(["-an".into(), "-map".into(), "0:v:0".into()]);
+        let (rel_start, rel_end) = push_chunk_input(&mut cmd, input, &tr, false)
+            .expect("pad seek always returns trim range");
+        cmd.extend([
+            "-vf".into(),
+            format!("trim=start_frame={rel_start}:end_frame={rel_end},setpts=PTS-STARTPTS"),
+            "-an".into(),
+            "-map".into(),
+            "0:v:0".into(),
+        ]);
     } else {
         cmd.push("-i".into());
         cmd.push(input.to_string_lossy().into_owned());
@@ -1806,6 +1807,34 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
     };
     let cq = req.slot.cq_override.unwrap_or(0);
 
+    // Frag OBS / iso6: one stream-copy remux restores random access; chunks use that path with input `-ss`.
+    let (chunk_input, prep_argv, prep_path, prep_expect_dur_s) = if source_is_fragmented_mp4(&info)
+    {
+        let seekable = req.output_dir.join(format!("{stem}.seekable.mp4"));
+        let mut prep = vec![
+            "ffmpeg".into(),
+            "-v".into(),
+            "info".into(),
+            "-n".into(),
+            "-i".into(),
+            req.input.to_string_lossy().into_owned(),
+            "-map".into(),
+            "0".into(),
+            "-c".into(),
+            "copy".into(),
+            seekable.to_string_lossy().into_owned(),
+        ];
+        farm_argv_never_overwrite(&mut prep);
+        (
+            seekable.clone(),
+            Some(prep),
+            Some(seekable),
+            Some(duration_s),
+        )
+    } else {
+        (req.input.clone(), None, None, None)
+    };
+
     let mut encode_argvs = Vec::with_capacity(chunks as usize);
     let mut chunk_durations_s = Vec::with_capacity(chunks as usize);
     // Farm workers have their own GPU indexes — never forward the submitter's `-gpu N`.
@@ -1814,7 +1843,7 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
         let (start_frame, frame_count) = chunk_frame_range(total_frames, i, chunks)?;
         chunk_durations_s.push(frame_count as f64 / fps);
         let mut argv = build_cmd(
-            &req.input,
+            &chunk_input,
             &chunk_paths[i as usize],
             &info,
             has_alpha,
@@ -2018,6 +2047,9 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
         chunk_durations_s,
         bitrate_k,
         bitrate_label,
+        prep_argv,
+        prep_path,
+        prep_expect_dur_s,
     })
 }
 
@@ -2875,36 +2907,33 @@ mod tests {
     }
 
     #[test]
-    fn farm_chunk_iso6_uses_accurate_ss_after_i() {
-        // Post-`-i` `-ss` + trim=0 yields 0 frames on OBS Hybrid; bound with -frames:v/-t only.
-        let info = stub_hevc_aac_info(serde_json::json!({
-            "major_brand": "iso6",
-            "compatible_brands": "iso6isomobs1iso2mp41",
-        }));
-        let argv = farm_chunk_argv(&info, 180_000, 3600);
-        let i_pos = argv.iter().position(|a| a == "-i").expect("-i");
-        let ss_pos = argv.iter().position(|a| a == "-ss").expect("-ss");
-        assert!(ss_pos > i_pos, "accurate -ss must follow -i: {argv:?}");
-        assert!(argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
-        assert!(
-            !argv.iter().any(|a| a.contains("trim=")),
-            "accurate path must not use trim=0 after -ss: {argv:?}"
-        );
-        assert!(argv.windows(2).any(|w| w[0] == "-frames:v" && w[1] == "3600"));
+    fn farm_chunk_always_uses_input_ss_before_i() {
+        // Opaque chunks always pad-seek; frag OBS is remuxed in build_farm_chunked_job first.
+        for brands in [
+            serde_json::json!({"major_brand": "iso6", "compatible_brands": "iso6isomobs1iso2mp41"}),
+            serde_json::json!({"major_brand": "isom", "compatible_brands": "isomiso2mp41"}),
+        ] {
+            let info = stub_hevc_aac_info(brands);
+            let argv = farm_chunk_argv(&info, 180_000, 3600);
+            let i_pos = argv.iter().position(|a| a == "-i").expect("-i");
+            let ss_pos = argv.iter().position(|a| a == "-ss").expect("-ss");
+            assert!(ss_pos < i_pos, "input -ss must precede -i: {argv:?}");
+            assert!(argv.iter().any(|a| a.contains("trim=start_frame=")));
+            // Pad before start_frame (CHUNK_SEEK_PAD_S), not exact 3000s.
+            assert!(!argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
+        }
     }
 
     #[test]
-    fn farm_chunk_isom_keeps_input_ss_before_i() {
-        let info = stub_hevc_aac_info(serde_json::json!({
+    fn source_is_fragmented_detects_obs_brands() {
+        assert!(source_is_fragmented_mp4(&stub_hevc_aac_info(serde_json::json!({
+            "major_brand": "iso4",
+            "compatible_brands": "iso4isomobs1iso2mp41",
+        }))));
+        assert!(!source_is_fragmented_mp4(&stub_hevc_aac_info(serde_json::json!({
             "major_brand": "isom",
             "compatible_brands": "isomiso2mp41",
-        }));
-        let argv = farm_chunk_argv(&info, 180_000, 3600);
-        let i_pos = argv.iter().position(|a| a == "-i").expect("-i");
-        let ss_pos = argv.iter().position(|a| a == "-ss").expect("-ss");
-        assert!(ss_pos < i_pos, "fast input -ss must precede -i: {argv:?}");
-        // Pad before start_frame (CHUNK_SEEK_PAD_S), not exact 3000s.
-        assert!(!argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
+        }))));
     }
 
     #[test]

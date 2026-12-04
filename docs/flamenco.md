@@ -107,7 +107,7 @@ Probe still uses temporary Manager **`gm-…` pin tags** so each worker gets exa
 Script: [GigaMux.js](../flamenco/GigaMux.js) (bundled for Deploy). Redeploy after GigaMux updates; the Manager keeps its own copy until you do. Fleet workers must install exported `task_types` before encode routing works.
 
 - **Single:** `encode` → `final-check` (`cpu`) → optional `vmaf`
-- **Chunked:** `encode-c*` (`ensure-chunk`) → `mux` / `remux` (`cpu`; remux is `promote-out` or ffmpeg `-c copy`) → `final-check` → `cleanup` → optional `vmaf`
+- **Chunked:** optional `prep` (`cpu`, OBS/`iso6` stream-copy to `{stem}.seekable.mp4`) → `encode-c*` (`ensure-chunk`) → `mux` / `remux` (`cpu`; remux is `promote-out` or ffmpeg `-c copy`) → `final-check` → `cleanup` → optional `vmaf`
 - **Hybrid:** `encode-color` (`qsv`) + `encode-alpha` (`cpu`) → `remux-alpha` → `audio` → `final-check` → `cleanup` → optional `vmaf`
 - **VMAF-only:** `vmaf` / `vmaf-p*` + `vmaf-merge` from `vmaf_pairs_json` (no encode); tagless job, task_type `vmaf`
 - **Farm-probe:** `misc` + `gm-…` pin tag
@@ -159,7 +159,7 @@ Farm `.ffconcat` lists use **basenames** (chunks next to the list) so Linux work
 | Only chunk software | on | HW opaque paths stay single-task; software/alpha still chunk |
 | Chunk QSV color (multi-QSV) | off | Hybrid only: also split QSV color IVF when Chunk encode is on |
 
-Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` unlink `<4 KiB` stubs (and other failed leftovers) then force `-y` when rebuilding. Fragmented OBS/`iso6` sources use accurate `-ss` *after* `-i` (no `trim=start_frame=0`; that combo encodes 0 frames) and bound the window with `-frames:v`/`-t`. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive.
+Skip if the final deliver already exists (submitter). Chunk argv is submitted as `-n`; `ensure-chunk` / `ensure-out` unlink `<4 KiB` stubs (and other failed leftovers) then force `-y` when rebuilding. Fragmented OBS/`iso6` **chunked** jobs run one `prep` stream-copy remux to `{stem}.seekable.mp4`, then all `encode-c*` use fast input `-ss` against that file (accurate decode-seek made late chunks decode from t=0). Redeploy Manager `GigaMux.js` after this change. Batch submit shows a progress bar (and taskbar fill) and keeps the UI responsive.
 
 ## Cancel
 

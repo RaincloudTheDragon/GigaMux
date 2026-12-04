@@ -488,6 +488,8 @@ pub fn cleanup_farm_intermediates(
     remove(output_dir.join(format!("{stem}.ffconcat")));
     remove(output_dir.join(format!("{stem}.color.ffconcat")));
     remove(output_dir.join(format!("{stem}.vcat.{ext}")));
+    // Frag OBS prep: stream-copy seekable remux used by encode-c* input `-ss`.
+    remove(output_dir.join(format!("{stem}.seekable.mp4")));
     // Opaque stage (deliver-container or MKV bridge) + hybrid video-only remux before audio mux.
     remove(output_dir.join(format!("{stem}.vmux.mkv")));
     remove(output_dir.join(format!("{stem}.vmux.mp4")));
@@ -1657,6 +1659,7 @@ mod tests {
         fs::write(dir.join("clip.c001of002.mp4"), b"x").unwrap();
         fs::write(dir.join("clip.ffconcat"), b"x").unwrap();
         fs::write(dir.join("clip.vcat.mp4"), b"x").unwrap();
+        fs::write(dir.join("clip.seekable.mp4"), b"x").unwrap();
         fs::write(dir.join("clip.vmux.mkv"), b"x").unwrap();
         fs::write(dir.join("clip.vmux.mp4"), b"x").unwrap();
         fs::write(dir.join("clip.mp4"), b"keep").unwrap();
@@ -1676,6 +1679,7 @@ mod tests {
         assert!(!dir.join("clip.ffconcat").exists());
         assert!(!dir.join("clip.color.ffconcat").exists());
         assert!(!dir.join("clip.vcat.mp4").exists());
+        assert!(!dir.join("clip.seekable.mp4").exists());
         assert!(!dir.join("clip.vmux.mkv").exists());
         assert!(!dir.join("clip.vmux.mp4").exists());
         assert!(!dir.join("clip.vmux.webm").exists());

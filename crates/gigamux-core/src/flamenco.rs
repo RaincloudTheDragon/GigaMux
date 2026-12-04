@@ -543,6 +543,14 @@ pub fn make_gigamux_encode_job(
     })
 }
 
+/// Optional stream-copy remux before chunk encodes (OBS Hybrid / frag → seekable MP4).
+#[derive(Debug, Clone)]
+pub struct FarmChunkPrep {
+    pub argv: Vec<String>,
+    pub path: String,
+    pub expect_dur: f64,
+}
+
 /// Chunked encode job: N video-only encodes + stage mux + remux (GigaMux.js task graph).
 pub fn make_gigamux_chunked_job(
     name: impl Into<String>,
@@ -555,6 +563,7 @@ pub fn make_gigamux_chunked_job(
     twoway: Option<FlamencoTwoway<'_>>,
     cancel_exec: CancelExecMode,
     integrity: Option<FlamencoIntegrity>,
+    prep: Option<FarmChunkPrep>,
 ) -> Result<SubmittedJob, String> {
     if encode_argvs.is_empty() {
         return Err("encode_argvs is empty".into());
@@ -580,6 +589,32 @@ pub fn make_gigamux_chunked_job(
         serde_json::to_string(&mux_rewritten).map_err(|e| format!("serialize mux_argv: {e}"))?;
     let mux_remux_argv_json = serde_json::to_string(&mux_remux_rewritten)
         .map_err(|e| format!("serialize mux_remux_argv: {e}"))?;
+    // Empty when absent so older Managers / JS ignore prep.
+    let (prep_argv_json, prep_check_json) = match prep {
+        Some(p) => {
+            if p.argv.is_empty() {
+                return Err("prep argv is empty".into());
+            }
+            if p.expect_dur <= 0.0 {
+                return Err(format!("prep expect_dur must be > 0 (got {})", p.expect_dur));
+            }
+            let argv = rewrite_argv_twoway(&p.argv, twoway);
+            let path = match twoway {
+                Some(tw) => rewrite_flamenco_twoway_path(&p.path, tw),
+                None => p.path.clone(),
+            };
+            let argv_json =
+                serde_json::to_string(&argv).map_err(|e| format!("serialize prep_argv: {e}"))?;
+            let check = FarmChunkCheck {
+                path,
+                expect_dur: p.expect_dur,
+            };
+            let check_json = serde_json::to_string(&check)
+                .map_err(|e| format!("serialize prep_check: {e}"))?;
+            (argv_json, check_json)
+        }
+        None => (String::new(), String::new()),
+    };
     let integ = rewrite_integrity_paths(integrity.unwrap_or_default(), twoway);
     if !integ.chunk_checks.is_empty() && integ.chunk_checks.len() != encode_argvs.len() {
         return Err(format!(
@@ -607,6 +642,8 @@ pub fn make_gigamux_chunked_job(
         "vmaf_json": vmaf_json,
         "vmaf_pairs_json": "",
         "encode_task_type": enc_type,
+        "prep_argv_json": prep_argv_json,
+        "prep_check_json": prep_check_json,
     });
     Ok(SubmittedJob {
         name: name.into(),
@@ -2230,6 +2267,92 @@ mod tests {
         assert!(!enc.contains(r"Z:\\GigaMux"));
         assert_eq!(job.settings["cancel_exec"], "direct");
         assert_eq!(job.settings["encode_task_type"], "cpu");
+    }
+
+    #[test]
+    fn chunked_job_serializes_prep_remux() {
+        let enc = vec![vec![
+            "ffmpeg".into(),
+            "-ss".into(),
+            "1.0".into(),
+            "-i".into(),
+            r"Z:\GigaMux\out\clip.seekable.mp4".into(),
+            r"Z:\GigaMux\out\clip.c000of002.mp4".into(),
+        ]];
+        let mux = vec![
+            "ffmpeg".into(),
+            "-i".into(),
+            r"Z:\GigaMux\out\clip.ffconcat".into(),
+            r"Z:\GigaMux\out\clip.vmux.mp4".into(),
+        ];
+        let remux = vec![
+            "promote-out".into(),
+            r"Z:\GigaMux\out\clip.vmux.mp4".into(),
+            r"Z:\GigaMux\out\clip.mp4".into(),
+        ];
+        let prep = FarmChunkPrep {
+            argv: vec![
+                "ffmpeg".into(),
+                "-n".into(),
+                "-i".into(),
+                r"Z:\GigaMux\in\clip.mp4".into(),
+                "-map".into(),
+                "0".into(),
+                "-c".into(),
+                "copy".into(),
+                r"Z:\GigaMux\out\clip.seekable.mp4".into(),
+            ],
+            path: r"Z:\GigaMux\out\clip.seekable.mp4".into(),
+            expect_dur: 120.0,
+        };
+        let job = make_gigamux_chunked_job(
+            "t",
+            None,
+            &enc,
+            &mux,
+            &remux,
+            120.0,
+            "nvenc",
+            Some(FlamencoTwoway {
+                local_prefix: r"Z:\",
+                var_name: "shared_storage_path",
+            }),
+            CancelExecMode::Direct,
+            None,
+            Some(prep),
+        )
+        .unwrap();
+        let prep_argv = job.settings["prep_argv_json"].as_str().unwrap();
+        assert!(prep_argv.contains("{shared_storage_path}/GigaMux/in/clip.mp4"));
+        assert!(prep_argv.contains("{shared_storage_path}/GigaMux/out/clip.seekable.mp4"));
+        let prep_check = job.settings["prep_check_json"].as_str().unwrap();
+        assert!(prep_check.contains("{shared_storage_path}/GigaMux/out/clip.seekable.mp4"));
+        assert!(prep_check.contains("120"));
+        let enc_json = job.settings["encode_argvs_json"].as_str().unwrap();
+        assert!(enc_json.contains("clip.seekable.mp4"));
+    }
+
+    #[test]
+    fn chunked_job_omits_prep_when_absent() {
+        let enc = vec![vec!["ffmpeg".into(), "out.mp4".into()]];
+        let mux = vec!["ffmpeg".into(), "vmux.mp4".into()];
+        let remux = vec!["promote-out".into(), "vmux.mp4".into(), "out.mp4".into()];
+        let job = make_gigamux_chunked_job(
+            "t",
+            None,
+            &enc,
+            &mux,
+            &remux,
+            10.0,
+            "cpu",
+            None,
+            CancelExecMode::Direct,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(job.settings["prep_argv_json"], "");
+        assert_eq!(job.settings["prep_check_json"], "");
     }
 
     #[test]

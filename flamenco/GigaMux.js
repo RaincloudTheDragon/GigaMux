@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Unlicense
 // Job type GigaMux: ffmpeg argv(s) from the GigaMux submitter.
 // Single file: encode task_type from settings → optional final-check (cpu) → optional trailing vmaf.
-// Chunked: N encode-c* → mux/remux/final-check (cpu) → optional vmaf.
+// Chunked: optional prep (frag remux) → N encode-c* → mux/remux/final-check (cpu) → optional vmaf.
 // Hybrid: hybrid_json → encode-color (qsv) + encode-alpha (cpu) → remux-alpha → audio → final.
 // VMAF-only: vmaf_pairs_json → ensure-vmaf (or vmaf-p* + vmaf-merge when parts[]); jobs are tagless.
 // Temporal parts: same frame range on ref+dist; merge writes final .vmaf.json and deletes part sidecars.
@@ -659,6 +659,38 @@ function compileJob(job) {
         print("GigaMux: cancel_exec=legacy_stub — Windows cancel helper not shipped; using direct ffmpeg exec");
     }
 
+    // Optional OBS Hybrid / frag prep: stream-copy remux to seekable MP4 before encode-c*.
+    let prepTask = null;
+    const prepArgvRaw =
+        typeof settings.prep_argv_json === "string" ? settings.prep_argv_json.trim() : "";
+    const prepCheckRaw =
+        typeof settings.prep_check_json === "string" ? settings.prep_check_json.trim() : "";
+    if (prepArgvRaw.length > 0) {
+        const prepArgv = JSON.parse(prepArgvRaw);
+        if (!Array.isArray(prepArgv) || prepArgv.length === 0) {
+            throw "GigaMux: prep_argv_json must be a non-empty JSON argv array";
+        }
+        let prepCheck = null;
+        if (prepCheckRaw.length > 0) {
+            try {
+                prepCheck = JSON.parse(prepCheckRaw);
+            } catch (e) {
+                throw "GigaMux: prep_check_json: " + e;
+            }
+        }
+        if (
+            !prepCheck ||
+            typeof prepCheck.path !== "string" ||
+            typeof prepCheck.expect_dur !== "number"
+        ) {
+            throw "GigaMux: prep_check_json needs path + expect_dur when prep_argv_json is set";
+        }
+        prepTask = author.Task("prep", "cpu");
+        addEnsureOut(prepTask, checkExe, exe, prepCheck.path, prepCheck.expect_dur, prepArgv);
+        job.addTask(prepTask);
+        print("GigaMux: prep seekable remux → ", prepCheck.path);
+    }
+
     const encodeTasks = [];
     for (let i = 0; i < encodeArgvs.length; i++) {
         const argv = encodeArgvs[i];
@@ -683,6 +715,9 @@ function compileJob(job) {
             ].concat(argv));
         } else {
             addFfmpegExec(task, exe, argv);
+        }
+        if (prepTask !== null) {
+            task.addDependency(prepTask);
         }
         job.addTask(task);
         encodeTasks.push(task);

@@ -45,7 +45,7 @@ pub use flamenco::{
     farm_task_type_for_slot, fetch_job_status, fetch_job_tasks, fetch_task_log, fetch_task_logtail,
     fetch_worker_tag_ids, fetch_worker_tags, fetch_workers, flamenco_job_terminal,
     flamenco_script_hint, flamenco_worker_yaml, infer_twoway_local_prefix, is_gigamux_managed_tag,
-    load_farm_probe_reports, local_gigamux_js_present, make_gigamux_chunked_job,
+    load_farm_probe_reports, local_gigamux_js_present, make_gigamux_chunked_job, FarmChunkPrep,
     make_gigamux_encode_job, make_gigamux_hybrid_job, make_gigamux_probe_job, make_gigamux_vmaf_job,
     manager_web_url,
     merge_farm_probe_dir, normalize_check_exe_path, nvenc_gen_tag_description, pick_log_task,
