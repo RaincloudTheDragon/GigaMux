@@ -24,23 +24,22 @@ Deploy defaults **Worker check helper** to `{ManagerInstall}/tools/gigamux-check
 
 ## Maintainers / from-source
 
-Build into this folder (gitignored), or rely on `target/release` / release `helpers/` search roots. **Deploy picks the newest mtime** among search hits; a fresh `target/release` build beats a stale copy here.
+`cargo run` / `cargo build -p GigaMux` rebuilds the **host** helper into this folder (gitignored) via `apps/GigaMux/build.rs` (nested cargo uses `target/helpers/` so it does not deadlock with the parent build). Matching profile (`debug` vs `--release`).
 
-Windows (from repo root):
+Linux ELF from Windows (no WSL): set **`GIGAMUX_BUILD_LINUX_HELPER=1`**, then build/run as usual. Needs `cargo install cargo-zigbuild` and zig on `PATH` or `%USERPROFILE%\.local\zig`. Skip all helper builds with `GIGAMUX_SKIP_HELPERS=1`.
+
+**Deploy picks the newest mtime** among search hits; a fresh stage here or `target/…` build beats a stale copy.
+
+Manual (outside `build.rs`; same tools):
 
 ```bat
 cargo build -p gigamux-check --release
+cargo zigbuild -p gigamux-check --release --target x86_64-unknown-linux-gnu
 copy target\release\gigamux-check.exe flamenco\helpers\gigamux-check.exe
+copy target\x86_64-unknown-linux-gnu\release\gigamux-check flamenco\helpers\gigamux-check
 ```
 
-Linux (on a Linux machine / worker):
-
-```sh
-cargo build -p gigamux-check --release
-cp target/release/gigamux-check flamenco/helpers/gigamux-check
-```
-
-CI (`.github/workflows/release.yml`) builds Win + Linux helpers into the release zip under `helpers/`.
+CI (`.github/workflows/release.yml`) builds Win + Linux into the release zip under `helpers/`.
 
 ### Linux `+x` on SMB
 
