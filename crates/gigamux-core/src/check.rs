@@ -421,15 +421,34 @@ pub fn check_output_pair(
     let output_info = file_info(output_path)?;
     // One tail decode: warn on the task log and feed effective duration into the pair check.
     let tail = input_tail_shortfall(input_path, &input_info);
-    if let Some((short, nal, window, expect, got)) = tail {
-        if let Some(w) =
-            format_input_tail_warning(input_path, &input_info, short, nal, window, expect, got)
-        {
-            eprintln!("{w}");
+    let trusted_short = match &tail {
+        Some(InputTailShortfall::Damage {
+            short,
+            nal,
+            window,
+            expect,
+            got,
+        }) => {
+            if let Some(w) =
+                format_input_tail_warning(input_path, &input_info, *short, *nal, *window, *expect, *got)
+            {
+                eprintln!("{w}");
+            }
+            Some(*short)
         }
-    }
+        Some(InputTailShortfall::InconclusiveSeek { got, expect, nal }) => {
+            // Farm task log (directory Check also surfaces these as Low CheckIssues).
+            eprintln!(
+                "{} ({})",
+                format_inconclusive_seek_warning(*got, *expect, *nal),
+                input_path.display()
+            );
+            None
+        }
+        None => None,
+    };
     let input_eff =
-        effective_input_video_duration_from_shortfall(&input_info, tail.map(|(s, _, _, _, _)| s));
+        effective_input_video_duration_from_shortfall(&input_info, trusted_short);
     match check_pair_inner(
         output_path,
         &input_info,
@@ -820,10 +839,24 @@ fn decode_tail_frames(path: &Path, declared_dur_s: f64, window_s: f64) -> Option
     Some((frames, count_nal_lines(&err)))
 }
 
-/// Measured input-tail damage: `(shortfall_frames, nal_lines, window_s, expect_in_window, got)`.
+/// Measured input-tail probe: trusted garbage-in damage, or an inconclusive fast-seek miss (log only).
+enum InputTailShortfall {
+    /// Trusted shortfall: treat as bitstream death / feed effective duration.
+    Damage {
+        short: u64,
+        nal: u64,
+        window: f64,
+        expect: u64,
+        got: u64,
+    },
+    /// Fast `-ss` miss; surface in logs, do not treat as garbage in.
+    InconclusiveSeek { got: u64, expect: u64, nal: u64 },
+}
+
+/// Probe near EOF for garbage-in.
 ///
 /// Fast `-ss` before `-i` on sshfs/SMB often returns a near-empty window with **no** NAL spam; that is a seek miss, not garbage-in. Only trust shortfalls that look like real bitstream death (NAL/decode errors, or a modest EOF shortfall).
-fn input_tail_shortfall(path: &Path, info: &Value) -> Option<(u64, u64, f64, u64, u64)> {
+fn input_tail_shortfall(path: &Path, info: &Value) -> Option<InputTailShortfall> {
     let declared = video_stream_duration(info).or_else(|| format_duration(info))?;
     if declared <= 1.0 {
         return None;
@@ -847,27 +880,47 @@ fn input_tail_shortfall(path: &Path, info: &Value) -> Option<(u64, u64, f64, u64
     // Real tails we care about are small (seconds) and usually log NAL/decode errors.
     let max_no_nal_short = ((expect as f64) * 0.25).round().max(2.0) as u64;
     if nal == 0 && short > max_no_nal_short {
-        eprintln!(
-            "input-tail: inconclusive seek (got {got}/{expect}, no NAL) — not treating as garbage in ({})",
-            path.display()
-        );
-        return None;
+        return Some(InputTailShortfall::InconclusiveSeek { got, expect, nal });
     }
     // Even with NAL noise, a near-empty window after input `-ss` is usually a bad seek landing.
     if got * 10 < expect && short > max_no_nal_short {
-        eprintln!(
-            "input-tail: inconclusive seek (got {got}/{expect}, nal={nal}) — not treating as garbage in ({})",
-            path.display()
-        );
-        return None;
+        return Some(InputTailShortfall::InconclusiveSeek { got, expect, nal });
     }
-    Some((short, nal, window, expect, got))
+    Some(InputTailShortfall::Damage {
+        short,
+        nal,
+        window,
+        expect,
+        got,
+    })
+}
+
+/// Check Low line when a fast input-tail seek looked empty (SMB/sshfs miss), not garbage-in.
+fn format_inconclusive_seek_warning(got: u64, expect: u64, nal: u64) -> String {
+    if nal == 0 {
+        format!(
+            "Inconclusive input-tail seek: got {got}/{expect}, no NAL — not treating as garbage in"
+        )
+    } else {
+        format!(
+            "Inconclusive input-tail seek: got {got}/{expect}, nal={nal} — not treating as garbage in"
+        )
+    }
 }
 
 /// Low-severity Check line when the input bitstream dies before its declared duration (garbage in).
 pub fn input_bitstream_tail_warning(path: &Path, info: &Value) -> Option<String> {
-    let (short, nal, window, expect, got) = input_tail_shortfall(path, info)?;
-    format_input_tail_warning(path, info, short, nal, window, expect, got)
+    match input_tail_shortfall(path, info)? {
+        InputTailShortfall::Damage {
+            short,
+            nal,
+            window,
+            expect,
+            got,
+        } => format_input_tail_warning(path, info, short, nal, window, expect, got),
+        // Callers that only want garbage-in skip seek misses; directory Check logs those separately.
+        InputTailShortfall::InconclusiveSeek { .. } => None,
+    }
 }
 
 fn format_input_tail_warning(
@@ -1188,22 +1241,38 @@ pub fn run_check(
         let in_path = input_dir.join(inf);
         match file_info(&in_path) {
             Ok(info) => {
-                if let Some((short, nal, window, expect, got)) = input_tail_shortfall(&in_path, &info)
-                {
-                    if let Some(msg) =
-                        format_input_tail_warning(&in_path, &info, short, nal, window, expect, got)
-                    {
+                match input_tail_shortfall(&in_path, &info) {
+                    Some(InputTailShortfall::Damage {
+                        short,
+                        nal,
+                        window,
+                        expect,
+                        got,
+                    }) => {
+                        if let Some(msg) = format_input_tail_warning(
+                            &in_path, &info, short, nal, window, expect, got,
+                        ) {
+                            report.issues.push(CheckIssue {
+                                input: Some(inf.clone()),
+                                output: None,
+                                message: msg,
+                            });
+                        }
+                        if let Some(eff) =
+                            effective_input_video_duration_from_shortfall(&info, Some(short))
+                        {
+                            input_effective_dur.insert(inf.clone(), eff);
+                        }
+                    }
+                    Some(InputTailShortfall::InconclusiveSeek { got, expect, nal }) => {
+                        // Same Low WARN path as bitrate floor; was console-only via eprintln before.
                         report.issues.push(CheckIssue {
                             input: Some(inf.clone()),
                             output: None,
-                            message: msg,
+                            message: format_inconclusive_seek_warning(got, expect, nal),
                         });
                     }
-                    if let Some(eff) =
-                        effective_input_video_duration_from_shortfall(&info, Some(short))
-                    {
-                        input_effective_dur.insert(inf.clone(), eff);
-                    }
+                    None => {}
                 }
                 input_meta.insert(inf.clone(), info);
             }
@@ -1397,6 +1466,7 @@ pub fn check_issue_severity(issue: &CheckIssue) -> CheckSeverity {
         || issue.message.starts_with("A/V start skew:")
         || issue.message.starts_with("A/V container skew:")
         || issue.message.starts_with("Input bitstream tail:")
+        || issue.message.starts_with("Inconclusive input-tail seek:")
     {
         CheckSeverity::Low
     } else if issue.message.starts_with("Missing from output") {
@@ -1433,6 +1503,8 @@ pub fn check_issue_category(issue: &CheckIssue) -> &'static str {
         "A/V container skew"
     } else if m.starts_with("Input bitstream tail") {
         "Input bitstream tail"
+    } else if m.starts_with("Inconclusive input-tail seek") {
+        "Inconclusive input-tail seek"
     } else if m.starts_with("Input probe") {
         "Input probe failed"
     } else if m.starts_with("Output file error") {
@@ -1764,6 +1836,18 @@ frame=  10649 fps=145 q=18.0 Lsize=  1KiB\n";
         let nal_real = 120u64;
         assert!(!(nal_real == 0 && short_real > max_no_nal_short));
         assert!(!(got * 10 < expect && short_real > max_no_nal_short));
+    }
+
+    #[test]
+    fn inconclusive_seek_issue_is_low_warn() {
+        let issue = CheckIssue {
+            input: Some("clip.mp4".into()),
+            output: None,
+            message: format_inconclusive_seek_warning(95, 1800, 0),
+        };
+        assert_eq!(check_issue_severity(&issue), CheckSeverity::Low);
+        assert_eq!(check_issue_category(&issue), "Inconclusive input-tail seek");
+        assert!(issue.message.contains("no NAL"));
     }
 
     #[test]
