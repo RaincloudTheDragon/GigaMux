@@ -15,8 +15,8 @@ use serde_json::Value;
 
 use crate::check::{check_chunk_file, is_chunk_filename, list_media};
 use crate::chunk::{
-    chunk_deliver_stem, chunk_frame_range, estimate_total_frames, parse_chunk_filename, parse_fps,
-    CHUNK_SEEK_PAD_S,
+    choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames,
+    parse_chunk_filename, CHUNK_SEEK_PAD_S,
 };
 use crate::job_log::{JobLog, JobLogKind};
 use crate::probe::{file_info, video_codec_name, video_has_alpha};
@@ -887,11 +887,19 @@ fn first_video_stream<'a>(info: &'a Value) -> Option<&'a Value> {
 
 fn probe_video_fps(info: &Value) -> Option<f64> {
     let v = first_video_stream(info)?;
-    let rate = v
-        .get("r_frame_rate")
-        .and_then(|x| x.as_str())
-        .or_else(|| v.get("avg_frame_rate").and_then(|x| x.as_str()))?;
-    parse_fps(rate)
+    if let Some(fps) = choose_fps_f64(
+        v.get("r_frame_rate").and_then(|x| x.as_str()),
+        v.get("avg_frame_rate").and_then(|x| x.as_str()),
+    ) {
+        return Some(fps);
+    }
+    let n = probe_nb_frames(info)? as f64;
+    let dur = info
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|d| d.as_f64().or_else(|| d.as_str().and_then(|s| s.parse().ok())))
+        .filter(|&d| d > 0.0)?;
+    Some(n / dur)
 }
 
 fn probe_nb_frames(info: &Value) -> Option<u64> {

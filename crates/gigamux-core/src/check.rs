@@ -7,7 +7,8 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::chunk::{
-    chunk_deliver_stem, chunk_frame_range, estimate_total_frames, parse_chunk_filename, parse_fps,
+    choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames,
+    parse_chunk_filename,
 };
 use crate::probe::{file_info, video_has_alpha};
 use crate::targets::{pair_stem, OutputTargets, TestBatch};
@@ -616,11 +617,15 @@ fn video_stream_duration(info: &Value) -> Option<f64> {
 
 fn probe_video_fps(info: &Value) -> Option<f64> {
     let v = first_video(info)?;
-    let rate = v
-        .get("r_frame_rate")
-        .and_then(|x| x.as_str())
-        .or_else(|| v.get("avg_frame_rate").and_then(|x| x.as_str()))?;
-    parse_fps(rate)
+    if let Some(fps) = choose_fps_f64(
+        v.get("r_frame_rate").and_then(|x| x.as_str()),
+        v.get("avg_frame_rate").and_then(|x| x.as_str()),
+    ) {
+        return Some(fps);
+    }
+    let n = probe_nb_frames(info)? as f64;
+    let dur = format_duration(info).filter(|&d| d > 0.0)?;
+    Some(n / dur)
 }
 
 fn probe_nb_frames(info: &Value) -> Option<u64> {

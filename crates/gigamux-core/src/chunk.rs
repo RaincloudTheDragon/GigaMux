@@ -191,6 +191,46 @@ pub fn parse_fps(r_frame_rate: &str) -> Option<f64> {
     s.parse().ok()
 }
 
+/// Same threshold as UI `frame_timing`: treat r≈avg as CFR.
+pub fn fps_rates_agree(r: f64, avg: f64) -> bool {
+    (r - avg).abs() <= 0.05_f64.max(r * 0.002)
+}
+
+/// Usable ffprobe rate string (`60/1`), or None for empty / `0/0` / unparsable.
+fn usable_rate_str(raw: Option<&str>) -> Option<&str> {
+    let s = raw?.trim();
+    if parse_fps(s).is_some() {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+/// Pick the rate string for CFR `-r` / timescale: keep `r` when it agrees with `avg`; prefer `avg` when they disagree (phone tags often set `r=120/1` while avg≈30).
+pub fn choose_fps_rate_str(r: Option<&str>, avg: Option<&str>) -> Option<String> {
+    let r_s = usable_rate_str(r);
+    let avg_s = usable_rate_str(avg);
+    match (r_s, avg_s) {
+        (Some(rr), Some(aa)) => {
+            let r_f = parse_fps(rr)?;
+            let a_f = parse_fps(aa)?;
+            if fps_rates_agree(r_f, a_f) {
+                Some(rr.to_string())
+            } else {
+                Some(aa.to_string())
+            }
+        }
+        (Some(rr), None) => Some(rr.to_string()),
+        (None, Some(aa)) => Some(aa.to_string()),
+        (None, None) => None,
+    }
+}
+
+/// Float fps from the same chooser as [`choose_fps_rate_str`].
+pub fn choose_fps_f64(r: Option<&str>, avg: Option<&str>) -> Option<f64> {
+    choose_fps_rate_str(r, avg).as_deref().and_then(parse_fps)
+}
+
 /// Ordered chunk paths for a stem.
 pub fn list_chunk_paths(output_dir: &Path, stem: &str, count: u32, ext: &str) -> Vec<PathBuf> {
     (0..count)
@@ -294,5 +334,33 @@ mod tests {
         assert_eq!(farm_auto_chunks(0.0, 64), 64);
         assert_eq!(farm_auto_chunks(f64::NAN, 8), 8);
         assert_eq!(farm_auto_chunks(100.0, 999), 1); // max clamped to 128, still 1 for 100s
+    }
+
+    #[test]
+    fn choose_fps_keeps_r_when_cfr() {
+        assert_eq!(
+            choose_fps_rate_str(Some("60/1"), Some("60/1")).as_deref(),
+            Some("60/1")
+        );
+        assert!((choose_fps_f64(Some("60/1"), Some("60/1")).unwrap() - 60.0).abs() < 1e-9);
+        // Tiny NTSC drift still agrees → keep r.
+        assert_eq!(
+            choose_fps_rate_str(Some("30000/1001"), Some("29.97")).as_deref(),
+            Some("30000/1001")
+        );
+    }
+
+    #[test]
+    fn choose_fps_prefers_avg_when_phone_vfr_tag() {
+        // Phone: r_frame_rate=120/1 vs avg≈30 → encode must not CFR at 120.
+        assert_eq!(
+            choose_fps_rate_str(Some("120/1"), Some("30/1")).as_deref(),
+            Some("30/1")
+        );
+        assert_eq!(
+            choose_fps_rate_str(Some("120/1"), Some("34740000/1158503")).as_deref(),
+            Some("34740000/1158503")
+        );
+        assert!((choose_fps_f64(Some("120/1"), Some("30/1")).unwrap() - 30.0).abs() < 1e-9);
     }
 }

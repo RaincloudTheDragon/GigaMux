@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::chunk::{
     chunk_frame_range, chunk_output_name, estimate_total_frames, list_chunk_paths,
-    parse_chunk_filename, parse_fps, write_ffconcat, CHUNK_SEEK_PAD_S,
+    choose_fps_f64, choose_fps_rate_str, parse_chunk_filename, write_ffconcat, CHUNK_SEEK_PAD_S,
 };
 use crate::flamenco::{
     FarmChunkCheck, FarmCleanup, FarmFinalCheck, FarmVmafPart, FarmVmafSpec, FlamencoIntegrity,
@@ -959,18 +959,13 @@ fn build_cmd(
     cmd
 }
 
-/// Raw ffprobe `r_frame_rate` / `avg_frame_rate` (`60/1`), if present.
+/// CFR `-r` rate string: prefer avg when r≠avg (phone VFR tags); else r. See [`choose_fps_rate_str`].
 fn probe_video_fps_rate(info: &serde_json::Value) -> Option<String> {
     let v = first_video_stream(info)?;
-    let rate = v
-        .get("r_frame_rate")
-        .and_then(|x| x.as_str())
-        .or_else(|| v.get("avg_frame_rate").and_then(|x| x.as_str()))?
-        .trim();
-    if rate.is_empty() || rate == "0/0" || rate.eq_ignore_ascii_case("N/A") {
-        return None;
-    }
-    Some(rate.to_string())
+    choose_fps_rate_str(
+        v.get("r_frame_rate").and_then(|x| x.as_str()),
+        v.get("avg_frame_rate").and_then(|x| x.as_str()),
+    )
 }
 
 /// Reduced `num/den` from an ffprobe rate string.
@@ -1743,11 +1738,20 @@ fn first_video_stream(info: &serde_json::Value) -> Option<&serde_json::Value> {
 
 fn probe_video_fps(info: &serde_json::Value) -> Option<f64> {
     let v = first_video_stream(info)?;
-    let rate = v
-        .get("r_frame_rate")
-        .and_then(|x| x.as_str())
-        .or_else(|| v.get("avg_frame_rate").and_then(|x| x.as_str()))?;
-    parse_fps(rate)
+    if let Some(fps) = choose_fps_f64(
+        v.get("r_frame_rate").and_then(|x| x.as_str()),
+        v.get("avg_frame_rate").and_then(|x| x.as_str()),
+    ) {
+        return Some(fps);
+    }
+    // Both rate tags missing/unusable: fall back to nb_frames / duration.
+    let n = probe_nb_frames(info)? as f64;
+    let dur = info
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|d| d.as_f64().or_else(|| d.as_str().and_then(|s| s.parse().ok())))
+        .filter(|&d| d > 0.0)?;
+    Some(n / dur)
 }
 
 fn probe_nb_frames(info: &serde_json::Value) -> Option<u64> {
@@ -2828,6 +2832,24 @@ mod tests {
         assert_eq!(video_track_timescale_for_rate("60/1"), Some(60));
         // Default keeps encoder B-frames.
         assert!(!argv.windows(2).any(|w| w[0] == "-bf" && w[1] == "0"));
+    }
+
+    #[test]
+    fn opaque_mp4_cfr_prefers_avg_when_r_disagrees() {
+        // Phone-like: r=120/1 vs avg=30/1 → CFR at 30, not 120.
+        let mut info = stub_hevc_aac_info(serde_json::json!({
+            "major_brand": "isom",
+            "compatible_brands": "isomiso2mp41",
+        }));
+        info["streams"][0]["r_frame_rate"] = serde_json::json!("120/1");
+        info["streams"][0]["avg_frame_rate"] = serde_json::json!("30/1");
+        let argv = opaque_hevc_argv(&info);
+        assert!(argv.windows(2).any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
+        assert!(argv.windows(2).any(|w| w[0] == "-r" && w[1] == "30/1"));
+        assert!(argv
+            .windows(2)
+            .any(|w| w[0] == "-video_track_timescale" && w[1] == "30"));
+        assert!(!argv.windows(2).any(|w| w[0] == "-r" && w[1] == "120/1"));
     }
 
     #[test]
