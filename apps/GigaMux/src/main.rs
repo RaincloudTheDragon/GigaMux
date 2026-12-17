@@ -51,10 +51,10 @@ use gigamux_core::encode::{
     write_farm_ffconcat, write_farm_hybrid_ffconcats, EncodeEvent, EncodeOptions, FarmEncodeRequest,
 };
 use gigamux_core::flamenco::{
-    cancel_exec_mode_for_manager_version, delete_probe_pin_tags, deploy_gigamux_manager,
+    cancel_exec_mode_for_manager_version, delete_worker_tag, deploy_gigamux_manager,
     cleanup_farm_probe_out_dir, discover_manager, export_worker_yamls, farm_probe_out_dir,
     worker_task_types_plaintext, farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status,
-    fetch_job_tasks,
+    fetch_job_tasks, fetch_worker_tags,
     fetch_task_log, fetch_workers, flamenco_job_terminal, flamenco_script_hint,
     infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job, FarmChunkPrep,
     make_gigamux_encode_job, make_gigamux_hybrid_job, make_gigamux_probe_job,
@@ -310,6 +310,41 @@ enum FarmSubmitEvent {
     },
     /// Current item finished (ok / skip / fail) — advances the progress fill.
     ItemDone,
+}
+
+/// Progress from background Probe Farm (pin/submit, tag restore, final recommend).
+enum ProbeFarmEvent {
+    Log(String),
+    /// Prefs inventory refreshed from share JSON at probe start.
+    PrefsMerge(FarmProbeInventory),
+    /// One probe job POSTed; UI must `track_farm_job` with the pin.
+    JobSubmitted {
+        job_id: String,
+        name: String,
+        out_name: String,
+        pin: ProbeWorkerPin,
+    },
+    /// Pin/submit wave finished (ok may be 0).
+    SubmitDone {
+        ok: usize,
+        failed: usize,
+        total: usize,
+        script_hint: Option<String>,
+    },
+    /// Fatal setup before the pin loop (list workers, probe dir, …).
+    Error(String),
+    /// One worker's gm-… pin restored/deleted after a terminal probe job.
+    RestoreDone {
+        host: String,
+        tag_name: String,
+        result: Result<(), String>,
+    },
+    /// Merge + recommend + cleanup finished; UI opens the YAML dialog.
+    ApplyReady {
+        from_disk: Result<FarmProbeInventory, String>,
+        report: Result<FarmProbeTaskTypeReport, String>,
+        cleanup: Result<(), String>,
+    },
 }
 
 /// Result of "deliver already on disk" during Flamenco encode submit.
@@ -615,6 +650,15 @@ struct GigaMuxApp {
     farm_force_poll: bool,
     /// After Probe Farm submits, merge + recommend task types once all gm-… pins are cleared.
     farm_probe_await_apply: bool,
+    /// Background pin/submit wave in flight (greys Probe Farm; Encode stays free).
+    farm_probe_submit_inflight: bool,
+    /// Background merge/recommend/cleanup after the last restore ack.
+    farm_probe_apply_inflight: bool,
+    /// Async `restore_worker_tags_after_probe` threads still outstanding.
+    farm_probe_restores_inflight: usize,
+    /// Probe Farm event channel (clone Sender for restore/apply threads).
+    probe_tx: mpsc::Sender<ProbeFarmEvent>,
+    probe_rx: Receiver<ProbeFarmEvent>,
     /// Post-probe (or Settings) dialog: recommended task_types + YAML export.
     pending_worker_yaml: Option<WorkerYamlPrompt>,
     /// Cached Flamenco logo texture for the Farm toolbar button.
@@ -1056,6 +1100,7 @@ impl GigaMuxApp {
         let output_dir_ok = !prefs.output_dir.as_os_str().is_empty();
         // Pref on → first list scan deletes orphan VMAF sidecars in output.
         let vmaf_purge_on_next_lists = prefs.purge_unused_vmaf_on_open;
+        let (probe_tx, probe_rx) = mpsc::channel();
         let mut app = Self {
             prefs,
             maxrate_override_edit,
@@ -1110,6 +1155,11 @@ impl GigaMuxApp {
             farm_last_poll_at: None,
             farm_force_poll: false,
             farm_probe_await_apply: false,
+            farm_probe_submit_inflight: false,
+            farm_probe_apply_inflight: false,
+            farm_probe_restores_inflight: 0,
+            probe_tx,
+            probe_rx,
             pending_worker_yaml: None,
             farm_logo_tex: None,
             pending_alert: None,
@@ -3907,32 +3957,76 @@ impl GigaMuxApp {
         });
     }
 
-    /// Merge share JSON → prefs, recommend task_types, then remove `gigamux-farm-probe/`.
-    fn apply_flamenco_farm_probe(&mut self) {
-        if !Self::folder_configured(&self.prefs.output_dir) {
-            self.alert_error("Flamenco", "set output folder before applying farm probe");
+    /// True while Probe Farm should stay greyed (submit / restores / apply).
+    fn farm_probe_ui_busy(&self) -> bool {
+        self.farm_probe_submit_inflight
+            || self.farm_probe_apply_inflight
+            || self.farm_probe_await_apply
+            || self.farm_probe_restores_inflight > 0
+    }
+
+    /// When the submit wave is done and every pin restore has acked, spawn merge+recommend off-UI.
+    fn try_spawn_farm_probe_apply(&mut self) {
+        if !self.farm_probe_await_apply
+            || self.farm_probe_submit_inflight
+            || self.farm_probe_apply_inflight
+            || self.farm_probe_restores_inflight > 0
+            || self
+                .farm_jobs
+                .iter()
+                .any(|j| j.probe_tag_restore.is_some())
+        {
             return;
         }
         let url = self.prefs.flamenco_manager_url.trim().to_string();
-        if url.is_empty() {
-            self.alert_error("Flamenco", "set Flamenco Manager URL first");
+        let out_dir = self.prefs.output_dir.clone();
+        if url.is_empty() || !Self::folder_configured(&out_dir) {
+            self.farm_probe_await_apply = false;
+            self.alert_error("Flamenco", "set Manager URL and output folder before applying farm probe");
             return;
         }
-        self.merge_flamenco_farm_probe();
-        let reports = self.prefs.flamenco_farm_probe.reports.clone();
-        match recommend_task_types_from_reports(&url, &reports) {
-            Ok(rep) => {
-                self.open_worker_yaml_prompt(rep);
-                match cleanup_farm_probe_out_dir(&self.prefs.output_dir) {
-                    Ok(()) => self.push_session(
-                        "Flamenco farm-probe: cleared output/gigamux-farm-probe (kept in prefs)",
-                    ),
-                    Err(e) => self.push_session(format!(
-                        "Flamenco farm-probe: cleanup gigamux-farm-probe: {e}"
-                    )),
-                }
+        self.farm_probe_await_apply = false;
+        self.farm_probe_apply_inflight = true;
+        let tx = self.probe_tx.clone();
+        let probe_dir = farm_probe_out_dir(&out_dir);
+        // Seed with prefs so a share-merge miss still recommends from prior host reports.
+        let mut inventory = self.prefs.flamenco_farm_probe.clone();
+        thread::spawn(move || {
+            let from_disk = merge_farm_probe_dir(&probe_dir);
+            if let Ok(ref inv) = from_disk {
+                inventory.merge_from(inv);
             }
-            Err(e) => self.alert_error("Flamenco", format!("farm probe recommend: {e}")),
+            let report = recommend_task_types_from_reports(&url, &inventory.reports);
+            let cleanup = cleanup_farm_probe_out_dir(&out_dir);
+            let _ = tx.send(ProbeFarmEvent::ApplyReady {
+                from_disk,
+                report,
+                cleanup,
+            });
+        });
+    }
+
+    /// Spawn one restore thread per terminal probe pin (no ureq on the UI thread).
+    fn spawn_probe_tag_restores(&mut self, pins: Vec<ProbeWorkerPin>) {
+        let mgr = self.prefs.flamenco_manager_url.trim().to_string();
+        for pin in pins {
+            self.farm_probe_restores_inflight += 1;
+            let tx = self.probe_tx.clone();
+            let mgr = mgr.clone();
+            thread::spawn(move || {
+                let host = if pin.worker_name.is_empty() {
+                    pin.worker_id.clone()
+                } else {
+                    pin.worker_name.clone()
+                };
+                let tag_name = pin.tag_name.clone();
+                let result = restore_worker_tags_after_probe(&mgr, &pin);
+                let _ = tx.send(ProbeFarmEvent::RestoreDone {
+                    host,
+                    tag_name,
+                    result,
+                });
+            });
         }
     }
 
@@ -3963,8 +4057,11 @@ impl GigaMuxApp {
         }
     }
 
-    /// Merge existing probe JSON, then one farm-probe job per non-offline worker (temp gm-… pin tag).
+    /// Validate prefs on UI, then pin/submit every probeable worker on a background thread.
     fn probe_flamenco_farm(&mut self) {
+        if self.farm_probe_ui_busy() {
+            return;
+        }
         let url = self.prefs.flamenco_manager_url.trim().to_string();
         if url.is_empty() {
             self.alert_error("Flamenco", "set Flamenco Manager URL first");
@@ -3974,39 +4071,7 @@ impl GigaMuxApp {
             self.alert_error("Flamenco", "set output folder (probe JSON is written there)");
             return;
         }
-        self.merge_flamenco_farm_probe();
-        // Drop leftover gm-… pins from prior runs (definitions linger after worker restore).
-        match delete_probe_pin_tags(&url) {
-            Ok(gone) if !gone.is_empty() => {
-                self.push_session(format!(
-                    "Flamenco farm-probe: removed {} leftover pin tag(s)",
-                    gone.len()
-                ));
-            }
-            Ok(_) => {}
-            Err(e) => self.push_session(format!("Flamenco farm-probe: cleanup pin tags: {e}")),
-        }
-
-        let out_dir = farm_probe_out_dir(&self.prefs.output_dir);
-        if let Err(e) = std::fs::create_dir_all(&out_dir) {
-            self.alert_error("Flamenco", format!("probe dir: {e}"));
-            return;
-        }
-        let workers = match fetch_workers(&url) {
-            Ok(w) => w,
-            Err(e) => {
-                self.alert_error("Flamenco", format!("list workers: {e}"));
-                return;
-            }
-        };
-        let targets: Vec<_> = workers
-            .into_iter()
-            .filter(|w| worker_status_probeable(&w.status))
-            .collect();
-        if targets.is_empty() {
-            self.alert_error("Flamenco", "no probeable workers (all offline/error?)");
-            return;
-        }
+        let output_dir = self.prefs.output_dir.clone();
         let check_exe = resolve_flamenco_check_exe(
             &self.prefs.flamenco_check_exe,
             &self.prefs.flamenco_scripts_dir,
@@ -4025,81 +4090,222 @@ impl GigaMuxApp {
                 t.to_string()
             }
         };
-        let twoway = if twoway_local.is_empty() {
-            None
-        } else {
-            Some(FlamencoTwoway {
-                local_prefix: twoway_local.as_str(),
-                var_name: twoway_var.as_str(),
-            })
-        };
 
-        // One job per worker: append a unique gm-… tag, submit tagged probe, restore tags when done.
-        let mut ok = 0usize;
-        for w in &targets {
-            let pin = match pin_worker_for_probe(&url, w) {
-                Ok(p) => p,
+        self.farm_probe_submit_inflight = true;
+        self.open_farm_panel();
+        let tx = self.probe_tx.clone();
+        thread::spawn(move || {
+            let out_dir = farm_probe_out_dir(&output_dir);
+            // Share merge must not delay the first pin/submit (SMB can be slow).
+            let merge_tx = tx.clone();
+            let merge_dir = out_dir.clone();
+            let merge_handle = thread::spawn(move || {
+                match merge_farm_probe_dir(&merge_dir) {
+                    Ok(from_disk) => {
+                        let _ = merge_tx.send(ProbeFarmEvent::PrefsMerge(from_disk.clone()));
+                        let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
+                            "Flamenco farm probe merge: hosts={} gens=[{}] qsv={} vmaf={} ({})",
+                            from_disk.hosts.len(),
+                            from_disk.nvenc_gens.join(", "),
+                            from_disk.has_qsv,
+                            from_disk.has_vmaf,
+                            merge_dir.display()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
+                            "Flamenco farm probe merge: {e}"
+                        )));
+                    }
+                }
+            });
+
+            if let Err(e) = std::fs::create_dir_all(&out_dir) {
+                let _ = tx.send(ProbeFarmEvent::Error(format!("probe dir: {e}")));
+                let _ = merge_handle.join();
+                return;
+            }
+
+            // Drop leftover gm-… pins before new pins (parallel DELETEs after one list).
+            match fetch_worker_tags(&url) {
+                Ok(tags) => {
+                    let leftovers: Vec<(String, String)> = tags
+                        .into_iter()
+                        .filter(|(_, name)| name.to_ascii_lowercase().starts_with("gm-"))
+                        .collect();
+                    let mut del_handles = Vec::with_capacity(leftovers.len());
+                    for (id, name) in leftovers {
+                        let url = url.clone();
+                        del_handles.push(thread::spawn(move || match delete_worker_tag(&url, &id)
+                        {
+                            Ok(()) => Ok(name),
+                            Err(e) => Err(format!("{name}: {e}")),
+                        }));
+                    }
+                    let mut gone = 0usize;
+                    for h in del_handles {
+                        match h.join() {
+                            Ok(Ok(_)) => gone += 1,
+                            Ok(Err(e)) => {
+                                let _ = tx.send(ProbeFarmEvent::Log(format!(
+                                    "Flamenco farm-probe: cleanup pin tags: {e}"
+                                )));
+                            }
+                            Err(_) => {
+                                let _ = tx.send(ProbeFarmEvent::Log(
+                                    "Flamenco farm-probe: cleanup pin tags: delete thread panicked"
+                                        .into(),
+                                ));
+                            }
+                        }
+                    }
+                    if gone > 0 {
+                        let _ = tx.send(ProbeFarmEvent::Log(format!(
+                            "Flamenco farm-probe: removed {gone} leftover pin tag(s)"
+                        )));
+                    }
+                }
                 Err(e) => {
-                    self.push_session(format!(
-                        "Flamenco farm-probe pin {}: {e}",
-                        if w.name.is_empty() { w.id.as_str() } else { w.name.as_str() }
-                    ));
-                    continue;
+                    let _ = tx.send(ProbeFarmEvent::Log(format!(
+                        "Flamenco farm-probe: cleanup pin tags: {e}"
+                    )));
+                }
+            }
+
+            let workers = match fetch_workers(&url) {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = tx.send(ProbeFarmEvent::Error(format!("list workers: {e}")));
+                    let _ = merge_handle.join();
+                    return;
                 }
             };
-            let label = if pin.worker_name.is_empty() {
-                pin.tag_name.clone()
-            } else {
-                pin.worker_name.clone()
-            };
-            let job = match make_gigamux_probe_job(
-                format!("GigaMux farm-probe {label}"),
-                &check_exe,
-                &out_dir,
-                Some(pin.tag_name.as_str()),
-                twoway,
-            ) {
-                Ok(j) => j,
-                Err(e) => {
-                    let _ = restore_worker_tags_after_probe(&url, &pin);
-                    self.push_session(format!("Flamenco probe job build ({label}): {e}"));
-                    continue;
-                }
-            };
-            let pin_tag = pin.tag_name.clone();
-            match submit_job(&url, &job) {
-                Ok(id) => {
-                    self.track_farm_job(
-                        id.clone(),
-                        format!("farm-probe-{label}"),
-                        format!("probe→{}", out_dir.display()),
-                        false,
-                        Some(pin),
-                    );
-                    self.push_session(format!(
-                        "Flamenco farm-probe submitted: job {id} → {label} (tag {pin_tag})"
-                    ));
-                    ok += 1;
-                }
-                Err(e) => {
-                    let _ = restore_worker_tags_after_probe(&url, &pin);
-                    self.push_session(format!("Flamenco farm-probe submit failed ({label}): {e}"));
-                    if let Some(hint) = flamenco_script_hint(&e) {
-                        self.alert_error_with("Flamenco", hint, AlertAfterOk::OpenSettingsFiles);
-                        break;
+            let targets: Vec<_> = workers
+                .into_iter()
+                .filter(|w| worker_status_probeable(&w.status))
+                .collect();
+            if targets.is_empty() {
+                let _ = tx.send(ProbeFarmEvent::Error(
+                    "no probeable workers (all offline/error?)".into(),
+                ));
+                let _ = merge_handle.join();
+                return;
+            }
+
+            // One pin+submit thread per worker — jobs hit the Manager in parallel.
+            let total = targets.len();
+            let mut pin_handles = Vec::with_capacity(total);
+            for w in targets {
+                let url = url.clone();
+                let check_exe = check_exe.clone();
+                let out_dir = out_dir.clone();
+                let tx = tx.clone();
+                let twoway_local = twoway_local.clone();
+                let twoway_var = twoway_var.clone();
+                pin_handles.push(thread::spawn(move || {
+                    // (submitted_ok, optional deploy script hint)
+                    let pin = match pin_worker_for_probe(&url, &w) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = tx.send(ProbeFarmEvent::Log(format!(
+                                "Flamenco farm-probe pin {}: {e}",
+                                if w.name.is_empty() {
+                                    w.id.as_str()
+                                } else {
+                                    w.name.as_str()
+                                }
+                            )));
+                            return (false, None);
+                        }
+                    };
+                    let label = if pin.worker_name.is_empty() {
+                        pin.tag_name.clone()
+                    } else {
+                        pin.worker_name.clone()
+                    };
+                    let twoway = if twoway_local.is_empty() {
+                        None
+                    } else {
+                        Some(FlamencoTwoway {
+                            local_prefix: twoway_local.as_str(),
+                            var_name: twoway_var.as_str(),
+                        })
+                    };
+                    let job = match make_gigamux_probe_job(
+                        format!("GigaMux farm-probe {label}"),
+                        &check_exe,
+                        &out_dir,
+                        Some(pin.tag_name.as_str()),
+                        twoway,
+                    ) {
+                        Ok(j) => j,
+                        Err(e) => {
+                            let _ = restore_worker_tags_after_probe(&url, &pin);
+                            let _ = tx.send(ProbeFarmEvent::Log(format!(
+                                "Flamenco probe job build ({label}): {e}"
+                            )));
+                            return (false, None);
+                        }
+                    };
+                    let pin_tag = pin.tag_name.clone();
+                    match submit_job(&url, &job) {
+                        Ok(id) => {
+                            let _ = tx.send(ProbeFarmEvent::JobSubmitted {
+                                job_id: id.clone(),
+                                name: format!("farm-probe-{label}"),
+                                out_name: format!("probe→{}", out_dir.display()),
+                                pin,
+                            });
+                            let _ = tx.send(ProbeFarmEvent::Log(format!(
+                                "Flamenco farm-probe submitted: job {id} → {label} (tag {pin_tag})"
+                            )));
+                            (true, None)
+                        }
+                        Err(e) => {
+                            let _ = restore_worker_tags_after_probe(&url, &pin);
+                            let _ = tx.send(ProbeFarmEvent::Log(format!(
+                                "Flamenco farm-probe submit failed ({label}): {e}"
+                            )));
+                            let hint = flamenco_script_hint(&e).map(|s| s.to_string());
+                            (false, hint)
+                        }
+                    }
+                }));
+            }
+
+            let mut ok = 0usize;
+            let mut failed = 0usize;
+            let mut script_hint: Option<String> = None;
+            for h in pin_handles {
+                match h.join() {
+                    Ok((true, hint)) => {
+                        ok += 1;
+                        if script_hint.is_none() {
+                            script_hint = hint;
+                        }
+                    }
+                    Ok((false, hint)) => {
+                        failed += 1;
+                        if script_hint.is_none() {
+                            script_hint = hint;
+                        }
+                    }
+                    Err(_) => {
+                        failed += 1;
+                        let _ = tx.send(ProbeFarmEvent::Log(
+                            "Flamenco farm-probe: pin/submit thread panicked".into(),
+                        ));
                     }
                 }
             }
-        }
-        if ok > 0 {
-            self.open_farm_panel();
-            self.farm_force_poll = true;
-            self.farm_probe_await_apply = true;
-            self.push_session(format!(
-                "Flamenco farm-probe: {ok}/{} workers pinned — when all finish, tags restore, gm-… pins delete, then merge + Ensure + assign capabilities.",
-                targets.len()
-            ));
-        }
+            let _ = merge_handle.join();
+            let _ = tx.send(ProbeFarmEvent::SubmitDone {
+                ok,
+                failed,
+                total,
+                script_hint,
+            });
+        });
     }
 
     /// Import `*.vmaf.json` for currently listed outputs only (no share `read_dir` on UI thread).
@@ -4346,33 +4552,11 @@ impl GigaMuxApp {
                 }
             }
         }
-        let mgr = self.prefs.flamenco_manager_url.trim().to_string();
-        for pin in probe_restores {
-            let host = if pin.worker_name.is_empty() {
-                pin.worker_id.as_str()
-            } else {
-                pin.worker_name.as_str()
-            };
-            match restore_worker_tags_after_probe(&mgr, &pin) {
-                Ok(()) => self.push_session(format!(
-                    "Flamenco farm-probe: restored tags on {host}, deleted {}",
-                    pin.tag_name
-                )),
-                Err(e) => self.push_session(format!(
-                    "Flamenco farm-probe: restore/delete pin on {host} failed: {e}"
-                )),
-            }
+        // Tag restore is Manager HTTP: spawn, ApplyReady waits for RestoreDone acks.
+        if !probe_restores.is_empty() {
+            self.spawn_probe_tag_restores(probe_restores);
         }
-        // Last pin cleared → fold former Merge probe + worker assignment into Probe Farm.
-        if self.farm_probe_await_apply
-            && !self
-                .farm_jobs
-                .iter()
-                .any(|j| j.probe_tag_restore.is_some())
-        {
-            self.farm_probe_await_apply = false;
-            self.apply_flamenco_farm_probe();
-        }
+        self.try_spawn_farm_probe_apply();
         for (in_name, out_name) in completed_followups {
             self.submit_farm_vmaf_followup(&in_name, &out_name);
         }
@@ -6604,6 +6788,114 @@ impl GigaMuxApp {
         } else {
             self.event_rx = Some(rx);
             // Snappy refresh while ffmpeg progress lines stream in.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Drain Probe Farm background events (pin/submit, restore, apply) without blocking Encode.
+    fn poll_probe_events(&mut self, ctx: &egui::Context) {
+        let mut any = false;
+        while let Ok(ev) = self.probe_rx.try_recv() {
+            any = true;
+            match ev {
+                ProbeFarmEvent::Log(msg) => self.push_session(msg),
+                ProbeFarmEvent::PrefsMerge(from_disk) => {
+                    self.prefs.flamenco_farm_probe.merge_from(&from_disk);
+                    let _ = prefs::save(&self.prefs);
+                }
+                ProbeFarmEvent::JobSubmitted {
+                    job_id,
+                    name,
+                    out_name,
+                    pin,
+                } => {
+                    self.track_farm_job(job_id, name, out_name, false, Some(pin));
+                    self.open_farm_panel();
+                    self.farm_force_poll = true;
+                }
+                ProbeFarmEvent::SubmitDone {
+                    ok,
+                    failed,
+                    total,
+                    script_hint,
+                } => {
+                    self.farm_probe_submit_inflight = false;
+                    if let Some(hint) = script_hint {
+                        self.alert_error_with("Flamenco", hint, AlertAfterOk::OpenSettingsFiles);
+                    }
+                    if ok > 0 {
+                        self.farm_probe_await_apply = true;
+                        self.farm_force_poll = true;
+                        self.push_session(format!(
+                            "Flamenco farm-probe: {ok}/{total} workers pinned. When all finish, tags restore, gm-… pins delete, then merge + Ensure + assign capabilities."
+                        ));
+                    } else if failed > 0 {
+                        self.push_session(format!(
+                            "Flamenco farm-probe: submitted=0 failed={failed} (of {total})"
+                        ));
+                    }
+                    self.try_spawn_farm_probe_apply();
+                }
+                ProbeFarmEvent::Error(msg) => {
+                    self.farm_probe_submit_inflight = false;
+                    self.alert_error("Flamenco", msg);
+                }
+                ProbeFarmEvent::RestoreDone {
+                    host,
+                    tag_name,
+                    result,
+                } => {
+                    self.farm_probe_restores_inflight =
+                        self.farm_probe_restores_inflight.saturating_sub(1);
+                    match result {
+                        Ok(()) => self.push_session(format!(
+                            "Flamenco farm-probe: restored tags on {host}, deleted {tag_name}"
+                        )),
+                        Err(e) => self.push_session(format!(
+                            "Flamenco farm-probe: restore/delete pin on {host} failed: {e}"
+                        )),
+                    }
+                    self.try_spawn_farm_probe_apply();
+                }
+                ProbeFarmEvent::ApplyReady {
+                    from_disk,
+                    report,
+                    cleanup,
+                } => {
+                    self.farm_probe_apply_inflight = false;
+                    match from_disk {
+                        Ok(inv) => {
+                            self.prefs.flamenco_farm_probe.merge_from(&inv);
+                            let _ = prefs::save(&self.prefs);
+                            let p = &self.prefs.flamenco_farm_probe;
+                            self.push_session(format!(
+                                "Flamenco farm probe merge: hosts={} gens=[{}] qsv={} vmaf={}",
+                                p.hosts.len(),
+                                p.nvenc_gens.join(", "),
+                                p.has_qsv,
+                                p.has_vmaf
+                            ));
+                        }
+                        Err(e) => self.alert_error("Flamenco", format!("farm probe merge: {e}")),
+                    }
+                    match report {
+                        Ok(rep) => self.open_worker_yaml_prompt(rep),
+                        Err(e) => {
+                            self.alert_error("Flamenco", format!("farm probe recommend: {e}"))
+                        }
+                    }
+                    match cleanup {
+                        Ok(()) => self.push_session(
+                            "Flamenco farm-probe: cleared output/gigamux-farm-probe (kept in prefs)",
+                        ),
+                        Err(e) => self.push_session(format!(
+                            "Flamenco farm-probe: cleanup gigamux-farm-probe: {e}"
+                        )),
+                    }
+                }
+            }
+        }
+        if any || self.farm_probe_ui_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
@@ -9121,13 +9413,18 @@ impl GigaMuxApp {
                     }
                 }
             }
-            let can_probe = !self.prefs.flamenco_manager_url.trim().is_empty();
+            let can_probe = !self.prefs.flamenco_manager_url.trim().is_empty()
+                && !self.farm_probe_ui_busy();
             let probe_btn = ui
                 .add_enabled(can_probe, egui::Button::new("Probe Farm"))
                 .on_hover_text(
                     "Probe every non-offline worker (gm-… pin tags); when done: merge into prefs, open YAML recommendations, then delete output/gigamux-farm-probe. Right-click clears prefs inventory.",
                 )
-                .on_disabled_hover_text("Set Manager URL (or Find) first");
+                .on_disabled_hover_text(if self.farm_probe_ui_busy() {
+                    "Probe Farm already running"
+                } else {
+                    "Set Manager URL (or Find) first"
+                });
             if probe_btn.clicked() {
                 self.probe_flamenco_farm();
             }
@@ -11722,6 +12019,7 @@ impl eframe::App for GigaMuxApp {
         self.cache_dialog_parent(frame);
         self.try_center_main_once(ctx);
         self.poll_events(ctx);
+        self.poll_probe_events(ctx);
         // Keep elapsed / ETA labels ticking while encode bars are visible.
         if self.encode_progress.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
