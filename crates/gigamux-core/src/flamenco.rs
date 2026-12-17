@@ -2072,6 +2072,16 @@ pub fn export_worker_yamls(
     Ok(written)
 }
 
+/// Plaintext clipboard dump: worker name, then comma-separated `task_types`, alternating lines.
+pub fn worker_task_types_plaintext(recs: &[WorkerTaskTypeRecommendation]) -> String {
+    let mut lines = Vec::with_capacity(recs.len() * 2);
+    for rec in recs {
+        lines.push(rec.worker_name.clone());
+        lines.push(rec.task_types.join(", "));
+    }
+    lines.join("\n")
+}
+
 /// Default shared folder for probe JSON (under output dir).
 pub fn farm_probe_out_dir(output_dir: &Path) -> PathBuf {
     output_dir.join("gigamux-farm-probe")
@@ -2411,6 +2421,32 @@ mod tests {
         assert_eq!(
             safe_worker_yaml_filename("host / gpu0"),
             "host___gpu0_flamenco-worker.yaml"
+        );
+        let plain = worker_task_types_plaintext(&[
+            WorkerTaskTypeRecommendation {
+                worker_name: "i9kf".into(),
+                task_types: vec![
+                    "blender".into(),
+                    "file-management".into(),
+                    "misc".into(),
+                    "video-encoding".into(),
+                    "ffmpeg".into(),
+                ],
+            },
+            WorkerTaskTypeRecommendation {
+                worker_name: "blender-boss".into(),
+                task_types: vec![
+                    "blender".into(),
+                    "file-management".into(),
+                    "misc".into(),
+                    "video-encoding".into(),
+                    "ffmpeg".into(),
+                ],
+            },
+        ]);
+        assert_eq!(
+            plain,
+            "i9kf\nblender, file-management, misc, video-encoding, ffmpeg\nblender-boss\nblender, file-management, misc, video-encoding, ffmpeg"
         );
     }
 

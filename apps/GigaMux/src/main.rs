@@ -53,7 +53,8 @@ use gigamux_core::encode::{
 use gigamux_core::flamenco::{
     cancel_exec_mode_for_manager_version, delete_probe_pin_tags, deploy_gigamux_manager,
     cleanup_farm_probe_out_dir, discover_manager, export_worker_yamls, farm_probe_out_dir,
-    farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status, fetch_job_tasks,
+    worker_task_types_plaintext, farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status,
+    fetch_job_tasks,
     fetch_task_log, fetch_workers, flamenco_job_terminal, flamenco_script_hint,
     infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job, FarmChunkPrep,
     make_gigamux_encode_job, make_gigamux_hybrid_job, make_gigamux_probe_job,
@@ -9244,6 +9245,7 @@ impl GigaMuxApp {
         };
         let mut dismiss = false;
         let mut do_export = false;
+        let mut do_copy_list = false;
         egui::Window::new("Worker task_types")
             .collapsible(false)
             .resizable(true)
@@ -9298,6 +9300,18 @@ impl GigaMuxApp {
                     if ui
                         .add_enabled(
                             !prompt.recommendations.is_empty(),
+                            egui::Button::new("Copy list"),
+                        )
+                        .on_hover_text(
+                            "Clipboard: worker name, then comma-separated task_types (alternating lines).",
+                        )
+                        .clicked()
+                    {
+                        do_copy_list = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !prompt.recommendations.is_empty(),
                             egui::Button::new("Export YAMLs…"),
                         )
                         .on_hover_text(
@@ -9312,6 +9326,14 @@ impl GigaMuxApp {
                     }
                 });
             });
+        if do_copy_list {
+            let text = worker_task_types_plaintext(&prompt.recommendations);
+            ctx.copy_text(text);
+            self.push_session(format!(
+                "Copied {} worker task_types list(s) to clipboard",
+                prompt.recommendations.len()
+            ));
+        }
         if do_export {
             if let Some(dir) = self
                 .file_dialog()

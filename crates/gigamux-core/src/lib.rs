@@ -41,6 +41,7 @@ pub use flamenco::{
     cancel_exec_mode_for_manager_version, check_exe_from_deploy_scripts_dir, cleanup_farm_probe_out_dir,
     delete_probe_pin_tags, delete_worker_tag, deploy_gigamux_js, deploy_gigamux_manager,
     discover_manager, ensure_named_worker_tag, export_worker_yamls, farm_probe_out_dir,
+    worker_task_types_plaintext,
     farm_slot_use_hardware,
     farm_task_type_for_slot, fetch_job_status, fetch_job_tasks, fetch_task_log, fetch_task_logtail,
     fetch_worker_tag_ids, fetch_worker_tags, fetch_workers, flamenco_job_terminal,

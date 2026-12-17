@@ -78,8 +78,9 @@ Test mode: one Flamenco job per input × active slot (`test1_*`…), each with t
 After Probe Farm (or **Worker YAMLs…**):
 
 1. Dialog lists each Manager worker matched by **hostname ↔ worker name**, with recommended `task_types` (always includes `misc`).
-2. **Export YAMLs…** writes `{workername}_flamenco-worker.yaml` (manager URL, `task_types`, `restart_exit_code: 47`).
-3. On each machine: copy/rename to `flamenco-worker.yaml` in that worker’s **working directory**, then restart Flamenco Worker.
+2. **Copy list** puts a plaintext dump on the clipboard (`worker` / `type, type, …` alternating lines).
+3. **Export YAMLs…** writes `{workername}_flamenco-worker.yaml` (manager URL, `task_types`, `restart_exit_code: 47`).
+4. On each machine: copy/rename to `flamenco-worker.yaml` in that worker’s **working directory**, then restart Flamenco Worker.
 
 **Do not** run multiple workers with the same working directory / shared `flamenco-worker.yaml`. A shared **binary** on the share is fine; config is cwd-relative until Flamenco moves to a well-known path (e.g. `~/.local/flamenco/` — see [#104469](https://projects.blender.org/studio/flamenco/pulls/104469) future work).
 
