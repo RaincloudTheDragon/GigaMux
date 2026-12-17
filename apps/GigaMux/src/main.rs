@@ -165,7 +165,7 @@ fn main() -> eframe::Result<()> {
 fn native_options() -> eframe::NativeOptions {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
+            .with_inner_size(MAIN_INNER_SIZE)
             .with_title("GigaMux")
             // Required on Windows — otherwise dropped_files stays empty.
             .with_drag_and_drop(true),
@@ -250,6 +250,33 @@ fn check_results_viewport_id() -> egui::ViewportId {
 
 fn farm_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("gigamux_farm_panel")
+}
+
+/// Default inner sizes for OS viewports (must match ViewportBuilder).
+const MAIN_INNER_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
+const SETTINGS_INNER_SIZE: egui::Vec2 = egui::vec2(560.0, 420.0);
+const FARM_INNER_SIZE: egui::Vec2 = egui::vec2(760.0, 460.0);
+const CHECK_INNER_SIZE: egui::Vec2 = egui::vec2(640.0, 480.0);
+
+/// Outer-position so `child_size` is centered in `area` (global points); clamp to stay inside.
+fn center_pos(area: egui::Rect, child_size: egui::Vec2) -> egui::Pos2 {
+    let mut pos = area.center() - child_size * 0.5;
+    let max_x = area.max.x - child_size.x;
+    let max_y = area.max.y - child_size.y;
+    if max_x >= area.min.x {
+        pos.x = pos.x.clamp(area.min.x, max_x);
+    }
+    if max_y >= area.min.y {
+        pos.y = pos.y.clamp(area.min.y, max_y);
+    }
+    pos
+}
+
+/// Center point for a child OS window over the ROOT outer rect (call from main update).
+/// Prefer `ViewportBuilder::with_position` on the raise frame; `OuterPosition` before `show_viewport_immediate` races the OS default and flickers.
+fn centered_on_parent(ctx: &egui::Context, child_inner: egui::Vec2) -> Option<egui::Pos2> {
+    ctx.input(|i| i.viewport().outer_rect)
+        .map(|parent| center_pos(parent, child_inner))
 }
 
 /// Bundled Flamenco mark (Manager web `flamenco.png`).
@@ -546,6 +573,12 @@ struct GigaMuxApp {
     settings_tab: SettingsTab,
     /// Raise/focus the Settings viewport once after opening via the cog.
     settings_raise: bool,
+    /// One-shot: center main ROOT on its monitor after egui knows outer_rect/monitor_size.
+    main_centered: bool,
+    /// Raise/center Farm panel once when opened.
+    farm_raise: bool,
+    /// Raise/center Check results once when a report is shown.
+    check_raise: bool,
     busy: bool,
     job: Option<JobKind>,
     cancel: Arc<AtomicBool>,
@@ -1050,6 +1083,9 @@ impl GigaMuxApp {
             show_settings: false,
             settings_tab: SettingsTab::Encode,
             settings_raise: false,
+            main_centered: false,
+            farm_raise: false,
+            check_raise: false,
             busy: false,
             job: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -4056,7 +4092,7 @@ impl GigaMuxApp {
             }
         }
         if ok > 0 {
-            self.farm_panel_open = true;
+            self.open_farm_panel();
             self.farm_force_poll = true;
             self.farm_probe_await_apply = true;
             self.push_session(format!(
@@ -4234,7 +4270,7 @@ impl GigaMuxApp {
                     false,
                     None,
                 );
-                self.farm_panel_open = true;
+                self.open_farm_panel();
             }
             Err(e) => {
                 self.push_session(format!("Farm VMAF submit failed: {e}"));
@@ -6501,7 +6537,7 @@ impl GigaMuxApp {
                     self.track_farm_job(job_id, name, out_name, want_separate_vmaf, None);
                     // Surface the farm panel on the first tracked job this batch.
                     if !self.farm_panel_open {
-                        self.farm_panel_open = true;
+                        self.open_farm_panel();
                     }
                     self.farm_force_poll = true;
                 }
@@ -6534,7 +6570,7 @@ impl GigaMuxApp {
                     }
                     if ok > 0 {
                         let _ = prefs::save(&self.prefs);
-                        self.farm_panel_open = true;
+                        self.open_farm_panel();
                         self.farm_force_poll = true;
                     }
                 }
@@ -6674,6 +6710,7 @@ impl GigaMuxApp {
             issues: report.issues,
             selected,
         });
+        self.check_raise = true;
     }
 
     fn ui_menu(&mut self, ui: &mut egui::Ui) {
@@ -8164,8 +8201,10 @@ impl GigaMuxApp {
                                     "Set Flamenco Manager URL (or Find) in Settings → Files",
                                 );
                             if resp.clicked() {
-                                self.farm_panel_open = !self.farm_panel_open;
                                 if self.farm_panel_open {
+                                    self.farm_panel_open = false;
+                                } else {
+                                    self.open_farm_panel();
                                     self.farm_force_poll = true;
                                 }
                             }
@@ -8665,18 +8704,22 @@ impl GigaMuxApp {
             return;
         }
         let vp_id = settings_viewport_id();
-        if self.settings_raise {
-            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+        let raise = self.settings_raise;
+        if raise {
             self.settings_raise = false;
         }
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("GigaMux Settings")
+            .with_inner_size(SETTINGS_INNER_SIZE)
+            .with_min_inner_size([480.0, 360.0]);
+        // Position on the builder for this frame so create/show isn't at OS default first.
+        if raise {
+            if let Some(pos) = centered_on_parent(ctx, SETTINGS_INNER_SIZE) {
+                builder = builder.with_position(pos);
+            }
+        }
         let mut close = false;
-        ctx.show_viewport_immediate(
-            vp_id,
-            egui::ViewportBuilder::default()
-                .with_title("GigaMux Settings")
-                .with_inner_size([560.0, 420.0])
-                .with_min_inner_size([480.0, 360.0]),
-            |ui, _class| {
+        ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
                 // Esc or title-bar X dismisses and persists.
                 if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested())
                 {
@@ -8710,6 +8753,9 @@ impl GigaMuxApp {
                 });
             },
         );
+        if raise {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+        }
         if close {
             self.commit_all_slot_edits();
             let _ = prefs::save(&self.prefs);
@@ -9648,6 +9694,24 @@ impl GigaMuxApp {
         self.farm_logo_tex.clone()
     }
 
+    /// Open Farm panel and center it on the main window once.
+    fn open_farm_panel(&mut self) {
+        self.farm_panel_open = true;
+        self.farm_raise = true;
+    }
+
+    /// One-shot: center the main window on its current monitor (egui monitor_size).
+    fn try_center_main_once(&mut self, ctx: &egui::Context) {
+        if self.main_centered {
+            return;
+        }
+        let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) else {
+            return;
+        };
+        ctx.send_viewport_cmd(cmd);
+        self.main_centered = true;
+    }
+
     /// Separate OS window: session farm jobs + colored Manager log tail.
     /// Closing this viewport only hides the panel; it does not cancel farm jobs.
     fn ui_farm_panel(&mut self, ctx: &egui::Context) {
@@ -9655,19 +9719,26 @@ impl GigaMuxApp {
             return;
         }
         let vp_id = farm_viewport_id();
+        let raise = self.farm_raise;
+        if raise {
+            self.farm_raise = false;
+        }
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("GigaMux Farm")
+            .with_inner_size(FARM_INNER_SIZE)
+            .with_min_inner_size([520.0, 320.0]);
+        if raise {
+            if let Some(pos) = centered_on_parent(ctx, FARM_INNER_SIZE) {
+                builder = builder.with_position(pos);
+            }
+        }
         let mut close = false;
         let mut do_refresh = false;
         let mut do_clear = false;
         let mut do_open = false;
         let mut select_id: Option<String> = None;
 
-        ctx.show_viewport_immediate(
-            vp_id,
-            egui::ViewportBuilder::default()
-                .with_title("GigaMux Farm")
-                .with_inner_size([760.0, 460.0])
-                .with_min_inner_size([520.0, 320.0]),
-            |ui, _class| {
+        ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
                 if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested())
                 {
                     close = true;
@@ -9797,6 +9868,9 @@ impl GigaMuxApp {
                 });
             },
         );
+        if raise {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+        }
 
         if do_refresh {
             self.farm_force_poll = true;
@@ -10135,18 +10209,25 @@ impl GigaMuxApp {
             return;
         }
         let vp_id = check_results_viewport_id();
+        let raise = self.check_raise;
+        if raise {
+            self.check_raise = false;
+        }
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Check results")
+            .with_inner_size(CHECK_INNER_SIZE)
+            .with_min_inner_size([480.0, 320.0]);
+        if raise {
+            if let Some(pos) = centered_on_parent(ctx, CHECK_INNER_SIZE) {
+                builder = builder.with_position(pos);
+            }
+        }
         let mut close = false;
         let mut purge = false;
         let mut open_log = false;
         let out_dir = self.prefs.output_dir.clone();
 
-        ctx.show_viewport_immediate(
-            vp_id,
-            egui::ViewportBuilder::default()
-                .with_title("Check results")
-                .with_inner_size([640.0, 480.0])
-                .with_min_inner_size([480.0, 320.0]),
-            |ui, _class| {
+        ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
                 if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested()) {
                     close = true;
                 }
@@ -10396,6 +10477,9 @@ impl GigaMuxApp {
                 });
             },
         );
+        if raise {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
+        }
 
         if purge {
             if let Some(w) = self.pending_check.take() {
@@ -11636,6 +11720,7 @@ impl eframe::App for GigaMuxApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Keep rfd parent in sync with the live eframe window before any picker runs this frame.
         self.cache_dialog_parent(frame);
+        self.try_center_main_once(ctx);
         self.poll_events(ctx);
         // Keep elapsed / ETA labels ticking while encode bars are visible.
         if self.encode_progress.is_some() {
