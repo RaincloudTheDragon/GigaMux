@@ -79,6 +79,7 @@ Navigation while Test mode is on (Output list):
 | `←` / `→` | Jump selection to paired twins (Input ↔ Output; missing twins dropped; Test mode prefers Test1) |
 | `Shift+←` / `Shift+→` | Test mode: cycle prefer among active slots, then selection pair-jump |
 | `Shift+↑` / `Shift+↓` | Test mode Output: cycle sibling among active `testN_*` |
+| `Ctrl+I` | Invert selection (hovered pane when nothing is selected) |
 | `Ctrl+Z` | Undo delete / rename |
 | `Ctrl+J` | Expand/toggle log |
 

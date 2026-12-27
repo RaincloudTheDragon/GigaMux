@@ -1624,6 +1624,20 @@ impl GigaMuxApp {
         self.set_primary(side, first);
     }
 
+    /// Swap selected and unselected files on `side` (Ctrl+I); clears when every file was selected.
+    fn invert_selection_on_side(&mut self, side: FileSide) {
+        let inverted: Vec<String> = self
+            .names_for(side)
+            .into_iter()
+            .filter(|n| !self.is_selected(side, n))
+            .collect();
+        let first = inverted.first().cloned();
+        self.select_set(side, inverted.into_iter().collect(), first.clone());
+        if let Some(first) = first {
+            self.set_primary(side, first);
+        }
+    }
+
     /// Basename after a multi-delete (first survivor below the block, else above).
     fn next_name_after_delete(side_names: &[String], deleting: &HashSet<String>) -> Option<String> {
         let indices: Vec<usize> = side_names
@@ -5881,6 +5895,7 @@ impl GigaMuxApp {
             ctrl,
             shift,
             ctrl_a,
+            ctrl_i,
         ) = ctx.input(|i| {
             let z = i.key_pressed(egui::Key::Z);
             let f5_pressed = i.key_pressed(egui::Key::F5);
@@ -5905,6 +5920,7 @@ impl GigaMuxApp {
                 i.modifiers.command,
                 i.modifiers.shift,
                 i.modifiers.command && i.key_pressed(egui::Key::A),
+                i.modifiers.command && i.key_pressed(egui::Key::I),
             )
         });
         // Ctrl+J toggles log even while typing in a field.
@@ -5929,6 +5945,17 @@ impl GigaMuxApp {
                 if let Some(side) = self.pane_at(p) {
                     self.select_all_on_side(side);
                 }
+            }
+        }
+        // Ctrl+I: invert the active selection; with nothing selected, use the hovered pane.
+        if ctrl_i {
+            let side = self.active.as_ref().map(|(s, _)| *s).or_else(|| {
+                Self::dnd_pointer(ctx)
+                    .or_else(|| ctx.pointer_latest_pos())
+                    .and_then(|p| self.pane_at(p))
+            });
+            if let Some(side) = side {
+                self.invert_selection_on_side(side);
             }
         }
         if ctrl_shift_z {
