@@ -4734,8 +4734,8 @@ impl GigaMuxApp {
         });
     }
 
-    /// Encode all inputs, or only `only_name` when set (context-menu selection).
-    fn start_encode(&mut self, only_name: Option<String>) {
+    /// Encode all inputs, or only `only_names` when set (context-menu selection).
+    fn start_encode(&mut self, only_names: Option<Vec<String>>) {
         if self.busy
             || self.event_rx.is_some()
             || self.delete_queue.is_some()
@@ -4752,11 +4752,11 @@ impl GigaMuxApp {
         }
         self.commit_all_slot_edits();
         // Missing AV1 NVENC / QSV: checkbox is greyed; encode falls back to CPU without clearing prefs.
-        self.start_encode_now(only_name);
+        self.start_encode_now(only_names);
     }
 
     /// Spawn the encode worker (caller already cleared folder guards).
-    fn start_encode_now(&mut self, only_name: Option<String>) {
+    fn start_encode_now(&mut self, only_names: Option<Vec<String>>) {
         // Hardware can change mid-session — re-probe; do not reuse a stale catalog.
         self.refresh_hw_probe("encode");
         let _ = prefs::save(&self.prefs);
@@ -4786,17 +4786,19 @@ impl GigaMuxApp {
             slot2,
             slot3,
             slot4,
-            only_names: only_name.clone().map(|n| vec![n]),
+            only_names: only_names.clone(),
         };
         let cancel = Arc::clone(&self.cancel);
         self.busy = true;
         self.job = Some(JobKind::Encode);
         self.encode_progress = None;
         self.event_rx = Some(rx);
-        if let Some(n) = &only_name {
-            self.push_session(format!("Encode started (selection: {n})…"));
-        } else {
-            self.push_session("Encode started (all)…");
+        match only_names.as_deref() {
+            Some([n]) => self.push_session(format!("Encode started (selection: {n})…")),
+            Some(names) => {
+                self.push_session(format!("Encode started (selection: {} files)…", names.len()))
+            }
+            None => self.push_session("Encode started (all)…"),
         }
         thread::spawn(move || {
             run_batch(opts, cancel, |ev| {
@@ -8034,19 +8036,30 @@ impl GigaMuxApp {
                             pending_dbl = Some((name.clone(), path.clone()));
                         }
                         resp.context_menu(|ui| {
-                            if is_input
-                                && ui
-                                    .add_enabled(
-                                        !self.busy,
-                                        egui::Button::new("Encode this file"),
-                                    )
-                                    .clicked()
-                            {
-                                self.select_file(FileSide::Input, name.clone());
-                                self.start_encode(Some(name.clone()));
-                                ui.close();
-                            }
                             if is_input {
+                                let multi = self.is_selected(FileSide::Input, &name)
+                                    && self.selected.len() > 1;
+                                let encode_label = if multi {
+                                    format!("Encode selection ({})", self.selected.len())
+                                } else {
+                                    "Encode this file".into()
+                                };
+                                if ui
+                                    .add_enabled(!self.busy, egui::Button::new(encode_label))
+                                    .clicked()
+                                {
+                                    // Keep multi-select: only collapse when the row was not already selected.
+                                    if !self.is_selected(FileSide::Input, &name) {
+                                        self.select_file(FileSide::Input, name.clone());
+                                    }
+                                    let names = if multi {
+                                        self.selected_names_ordered()
+                                    } else {
+                                        vec![name.clone()]
+                                    };
+                                    self.start_encode(Some(names));
+                                    ui.close();
+                                }
                                 let farm_ok = !self.prefs.flamenco_manager_url.trim().is_empty();
                                 let farm_sel_n = if self.is_selected(FileSide::Input, &name) {
                                     self.selected.len().max(1)
@@ -8510,7 +8523,7 @@ impl GigaMuxApp {
                         egui::Button::new("Encode all").min_size(egui::vec2(140.0, 36.0)),
                     )
                     .on_hover_text(
-                        "Encode every file in the input folder (F12). Right-click a file to encode only that one.",
+                        "Encode every file in the input folder (F12). Right-click a file to encode only that one or the current selection.",
                     );
                 if encode.clicked() {
                     self.start_encode(None);
