@@ -18,6 +18,8 @@ use raw_window_handle::{
 #[cfg(windows)]
 mod taskbar_progress;
 mod ffmpeg_idle_pause;
+#[cfg(any(windows, target_os = "linux"))]
+mod tray;
 
 /// Cached eframe window/display handles so rfd can `set_parent` from any UI path.
 struct NativeDialogParent {
@@ -698,6 +700,9 @@ struct GigaMuxApp {
     /// Taskbar overlay is currently showing (Windows); used to clear once when the job ends.
     #[cfg(windows)]
     taskbar_showing: bool,
+    /// System tray icon while `prefs.minimize_to_tray` is on.
+    #[cfg(any(windows, target_os = "linux"))]
+    tray: tray::Tray,
     /// Inline F2 rename of the active list row.
     rename_edit: Option<RenameEdit>,
     /// Last Input/Output `list_media` pass (idle auto-refresh cadence).
@@ -1183,6 +1188,8 @@ impl GigaMuxApp {
             encode_progress: None,
             #[cfg(windows)]
             taskbar_showing: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            tray: tray::Tray::default(),
             rename_edit: None,
             lists_refreshed_at: Instant::now(),
             lists_gen: 0,
@@ -3036,6 +3043,7 @@ impl GigaMuxApp {
             self.prefs.warn_recycle_delete = d.warn_recycle_delete;
             self.prefs.warn_permanent_delete = d.warn_permanent_delete;
             self.prefs.job_done_chime = d.job_done_chime;
+            self.prefs.minimize_to_tray = d.minimize_to_tray;
             self.prefs.check_ignore_orphan_outputs = d.check_ignore_orphan_outputs;
             self.prefs.auto_vmaf_when_idle = d.auto_vmaf_when_idle;
             self.prefs.purge_unused_vmaf_on_open = d.purge_unused_vmaf_on_open;
@@ -9282,6 +9290,17 @@ impl GigaMuxApp {
         {
             let _ = prefs::save(&self.prefs);
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if ui
+            .checkbox(&mut self.prefs.minimize_to_tray, "Minimize to system tray")
+            .on_hover_text(
+                "Minimizing hides GigaMux to the system tray; jobs keep running. Click the tray icon to restore, right-click to quit.",
+            )
+            .changed()
+        {
+            let _ = prefs::save(&self.prefs);
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
         if ui
             .checkbox(
                 &mut self.prefs.skip_chunk_preview_enrich,
@@ -12058,6 +12077,12 @@ impl eframe::App for GigaMuxApp {
         // Keep rfd parent in sync with the live eframe window before any picker runs this frame.
         self.cache_dialog_parent(frame);
         self.try_center_main_once(ctx);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(err) = self.tray.tick(ctx, frame, self.prefs.minimize_to_tray) {
+            self.prefs.minimize_to_tray = false;
+            let _ = prefs::save(&self.prefs);
+            self.push_session(err);
+        }
         self.poll_events(ctx);
         self.poll_probe_events(ctx);
         // Keep elapsed / ETA labels ticking while encode bars are visible.
@@ -12096,6 +12121,11 @@ impl eframe::App for GigaMuxApp {
         self.tick_idle_list_refresh(ctx);
         // Suspend live ffmpeg on user input; resume after 1 s system idle.
         self.tick_ffmpeg_idle_pause();
+        // While hidden, egui input still holds the last shown frame's key presses.
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.tray.hidden() {
+            return;
+        }
         self.handle_shortcuts(ctx);
     }
 

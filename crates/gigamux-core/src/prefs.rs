@@ -143,6 +143,9 @@ pub struct Prefs {
     /// Play a short system chime when an encode / VMAF / check batch finishes. Default on.
     #[serde(default = "default_true")]
     pub job_done_chime: bool,
+    /// Minimizing the main window hides it to the system tray (Windows / Linux). Default off.
+    #[serde(default)]
+    pub minimize_to_tray: bool,
     /// When deleting after Check, skip outputs with no matching input stem. Default off.
     #[serde(default)]
     pub check_ignore_orphan_outputs: bool,
@@ -225,6 +228,7 @@ impl Default for Prefs {
             warn_recycle_delete: true,
             warn_permanent_delete: true,
             job_done_chime: true,
+            minimize_to_tray: false,
             check_ignore_orphan_outputs: false,
             auto_vmaf_when_idle: false,
             purge_unused_vmaf_on_open: true,
