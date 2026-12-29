@@ -333,7 +333,8 @@ fn append_audio_args(
     if dual_open {
         cmd.extend(["-map".into(), "1:a?".into(), "-map".into(), "1:s?".into()]);
     } else {
-        cmd.extend(["-map".into(), "0".into()]);
+        // `-map 0` keeps extra A/V/S; `-dn` drops tmcd/other data tracks MP4 cannot mux.
+        cmd.extend(["-map".into(), "0".into(), "-dn".into()]);
     }
 }
 
@@ -1826,6 +1827,7 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
             "0".into(),
             "-c".into(),
             "copy".into(),
+            "-dn".into(),
             seekable.to_string_lossy().into_owned(),
         ];
         farm_argv_never_overwrite(&mut prep);
@@ -2898,6 +2900,7 @@ mod tests {
             .collect();
         assert_eq!(inputs, ["/tmp/in.mp4"]);
         assert!(argv.windows(2).any(|w| w[0] == "-map" && w[1] == "0"));
+        assert!(argv.iter().any(|a| a == "-dn"));
         assert!(!argv.windows(2).any(|w| w[0] == "-map" && w[1] == "1:a?"));
     }
 
