@@ -66,6 +66,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Apply winit smb:// DnD patch
+        shell: bash
+        run: ./scripts/ensure-winit-patch.sh
       - name: Build Windows gigamux-check
         env:
           # Match package.ps1: static CRT so Flamenco workers do not need the VC++ redistributable.
