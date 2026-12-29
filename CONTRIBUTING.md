@@ -52,3 +52,4 @@ Before asking for review, locally:
 
 - Small, focused commits with a clear subject. Area prefixes are fine: `encode:`, `ui:`, `docs:`, `check:`, `vmaf:`.
 - Leave the tree green (fmt / clippy / tests / smoke) before requesting review.
+- User-facing changes go in [`CHANGELOG.md`](CHANGELOG.md) under the version you are about to ship (`## [vX.Y.Z] - YYYY-MM-DD`).

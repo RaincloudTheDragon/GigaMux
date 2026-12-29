@@ -8,8 +8,8 @@ Linux GUI builds run on Ubuntu 22.04 (glibc 2.35) so the binary also starts on n
 
 ## Cutting a release
 
-1. **Bump the version** on `main` (`Cargo.toml` + `Cargo.lock`, and `_pkgver` / `pkgver` in [`packaging/arch`](../packaging/arch/)). Push `main`.
-2. **Run the Release workflow** from the Actions tab (`workflow_dispatch`). Leave `release_tag` empty to use `v` plus the Cargo version (`v0.1.0-alpha.1`). The workflow builds the Windows helper, packages Linux, packages Windows, builds `gigamux-bin`, writes combined checksums, tags that commit, and opens a **draft** release.
+1. **Bump the version** on `main` (`Cargo.toml` + `Cargo.lock`, `_pkgver` / `pkgver` in [`packaging/arch`](../packaging/arch/), and a new `## [v…]` section at the top of [`CHANGELOG.md`](../CHANGELOG.md)). Push `main`.
+2. **Run the Release workflow** from the Actions tab (`workflow_dispatch`). Leave `release_tag` empty to use `v` plus the Cargo version (`v0.1.0-alpha.1`). The workflow builds the Windows helper, packages Linux, packages Windows, builds `gigamux-bin`, writes combined checksums, tags that commit, and opens a **draft** release whose notes are that CHANGELOG section.
 3. **Wait for the draft.** Download the assets from the draft release.
 4. **Check it.** Windows zip: `GigaMux.exe`, `LICENSE`, `helpers/gigamux-check.exe`, `helpers/gigamux-check` at the zip root. Linux tarball: `gigamux`, `LICENSE`, `helpers/gigamux-check`, `helpers/gigamux-check.exe`. Confirm `SHA256SUMS.txt`. Double-click the MSI: Only for me is the default (`%LOCALAPPDATA%\Programs\GigaMux`); Everyone installs to `Program Files\GigaMux`. AppImage: `chmod +x` and run. Arch: `sudo pacman -U` the `.pkg.tar.zst`. ffmpeg must still be on `PATH`. Silent `msiexec /qn` is per-user unless `ALLUSERS=1`.
 5. **Publish** the draft in the GitHub UI.
