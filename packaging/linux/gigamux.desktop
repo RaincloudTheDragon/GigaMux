@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=GigaMux
+GenericName=Video Re-encoder
+Comment=Visually lossless bulk re-encoder for OBS recordings and Twitch VODs
+Exec=gigamux
+TryExec=gigamux
+Icon=gigamux
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Video;
+Keywords=ffmpeg;encode;obs;twitch;vmaf;

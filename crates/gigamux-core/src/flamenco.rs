@@ -1289,6 +1289,8 @@ fn helper_search_roots() -> Vec<PathBuf> {
         if let Some(dir) = exe.parent() {
             roots.push(dir.join("helpers"));
             roots.push(dir.join("flamenco").join("helpers"));
+            // Pacman / FHS: /usr/bin/gigamux → /usr/lib/gigamux/helpers (also /usr/local).
+            roots.push(dir.join("..").join("lib").join("gigamux").join("helpers"));
             // Dev: GigaMux.exe under target/debug → repo flamenco/helpers + target/release.
             roots.push(dir.join("..").join("..").join("flamenco").join("helpers"));
             roots.push(dir.join("..").join("release"));
@@ -1326,7 +1328,7 @@ fn find_helper_file(file_name: &str) -> Result<PathBuf, String> {
     }
     best.map(|(p, _)| p).ok_or_else(|| {
         format!(
-            "missing helper `{file_name}`; expected next to the app under helpers/ (release) or flamenco/helpers/ (dev; see flamenco/helpers/README.md)"
+            "missing helper `{file_name}`; expected next to the app under helpers/ (release), /usr/lib/gigamux/helpers (pacman), or flamenco/helpers/ (dev; see flamenco/helpers/README.md)"
         )
     })
 }

@@ -8,7 +8,7 @@ Pick the **Manager install folder** (must contain `flamenco-manager.yaml`). Depl
 - `tools/gigamux-check.exe` (Windows)
 - `tools/gigamux-check` (Linux)
 
-Release builds (MSI and unzip zip) ship both helpers next to `GigaMux.exe` under `helpers/` — Deploy finds them there. From-source builds: place binaries in [`helpers/`](helpers/) first (see that README). Deploy defaults **Worker check helper** to `{ManagerInstall}/tools/gigamux-check`, which assumes the Manager install is on **shared storage**. Override that path in Settings → Files if helpers live elsewhere.
+Release builds ship both helpers next to the app under `helpers/` (Windows zip/MSI, Linux tarball/AppImage) or under `/usr/lib/gigamux/helpers/` (pacman) — Deploy finds them there. From-source builds: place binaries in [`helpers/`](helpers/) first (see that README). Deploy defaults **Worker check helper** to `{ManagerInstall}/tools/gigamux-check`, which assumes the Manager install is on **shared storage**. Override that path in Settings → Files if helpers live elsewhere.
 
 ## Cancel
 

@@ -1,0 +1,28 @@
+# Maintainer: RaincloudTheDragon
+# Prebuilt package: installs the official Linux tarball. *-bin means no compile on the user machine.
+pkgname=gigamux-bin
+_pkgver=0.1.0-alpha.1
+pkgver=0.1.0.alpha.1
+pkgrel=1
+pkgdesc='Visually lossless bulk re-encoder for OBS recordings and Twitch VODs (prebuilt)'
+arch=('x86_64')
+url='https://github.com/RaincloudTheDragon/GigaMux'
+license=('Unlicense')
+depends=('ffmpeg' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libglvnd' 'vulkan-icd-loader')
+optdepends=('ffmpeg: VMAF needs a build with libvmaf')
+options=('!debug')
+provides=('gigamux')
+conflicts=('gigamux')
+source=("gigamux-$_pkgver-linux-x86_64.tar.gz::$url/releases/download/v$_pkgver/gigamux-$_pkgver-linux-x86_64.tar.gz")
+# Fill sha256sums after the GitHub Release assets exist; SKIP is only for local/CI packaging before publish.
+sha256sums=('SKIP')
+
+package() {
+  cd "$srcdir/gigamux-$_pkgver-linux-x86_64"
+  install -Dm755 gigamux "$pkgdir/usr/bin/gigamux"
+  install -Dm755 helpers/gigamux-check "$pkgdir/usr/lib/gigamux/helpers/gigamux-check"
+  install -Dm755 helpers/gigamux-check.exe "$pkgdir/usr/lib/gigamux/helpers/gigamux-check.exe"
+  install -Dm644 gigamux.desktop "$pkgdir/usr/share/applications/gigamux.desktop"
+  install -Dm644 gigamux.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/gigamux.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

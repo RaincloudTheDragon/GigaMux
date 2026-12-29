@@ -3,13 +3,16 @@ Universal, instant, Visually Lossless bulk re-encoder made in Rust, with ffmpeg 
 
 ## Download
 
-Windows x64 builds are on [GitHub Releases](https://github.com/RaincloudTheDragon/GigaMux/releases). Current line: **0.1.0-alpha.1** (prerelease).
+Windows x64 and Linux x86_64 builds are on [GitHub Releases](https://github.com/RaincloudTheDragon/GigaMux/releases). Current line: **0.1.0-alpha.1** (prerelease).
 
 - `gigamux-<version>-windows-x64.msi` — installer. Default is **Only for me** (`%LOCALAPPDATA%\Programs\GigaMux`, no admin). **Everyone** installs to `Program Files\GigaMux` and asks an administrator. Both add a Start Menu shortcut.
 - `gigamux-<version>-windows-x64.zip` — unzip and run `GigaMux.exe`. Keep the `helpers/` folder next to the exe so Flamenco Deploy can find `gigamux-check`.
-- `SHA256SUMS.txt` — SHA-256 of those two files.
+- `gigamux-<version>-linux-x86_64.tar.gz` — extract and run `./gigamux`. Keep `helpers/` next to the binary.
+- `gigamux-<version>-linux-x86_64.AppImage` — `chmod +x` and run. Same payload as the tarball.
+- `gigamux-bin-<pkgver>-1-x86_64.pkg.tar.zst` — Arch: `sudo pacman -U`. Installs `/usr/bin/gigamux` and helpers under `/usr/lib/gigamux/helpers/`. Arch `pkgver` maps `0.1.0-alpha.1` to `0.1.0.alpha.1`. In-repo AUR recipes: [packaging/arch](packaging/arch/README.md).
+- `SHA256SUMS.txt` — SHA-256 of the release files.
 
-`ffmpeg` still needs to be on `PATH` (see Requirements). Settings stay in `%APPDATA%\GigaMux` for both the installer and the zip. How a release is cut: [docs/releasing.md](docs/releasing.md).
+`ffmpeg` still needs to be on `PATH` (see Requirements). Windows settings stay in `%APPDATA%\GigaMux` for both the installer and the zip. How a release is cut: [docs/releasing.md](docs/releasing.md).
 
 ## Usage
 
@@ -44,8 +47,8 @@ Your codec choices in GigaMux:
 
 ### Requirements
 
-- Windows desktop app (egui shell in this repo).
-- `ffmpeg` on `PATH`. Encoding works with a normal build; **VMAF** needs a full build that includes the `libvmaf` filter (e.g. [gyan.dev full](https://www.gyan.dev/ffmpeg/builds/)).
+- Windows or Linux desktop app (egui shell in this repo).
+- `ffmpeg` on `PATH`. Encoding works with a normal build; **VMAF** needs a full build that includes the `libvmaf` filter (e.g. [gyan.dev full](https://www.gyan.dev/ffmpeg/builds/) on Windows; distro `ffmpeg` with libvmaf on Linux).
 - Hardware encode (NVENC / QSV where available) is optional; software encoders are always selectable. GigaMux probes NVENC Compute SM → generation (and QSV when present). With **multiple** NVENC GPUs, each Targets row (including each test slot) can pick a different device/gen. Optional **Write encoder metadata** (default on) stamps OBS-style `encoder` / `GigaMux_version` (workspace version + short git SHA on pre-release builds), plus `GigaMux_encoder` / `GigaMux_hw`. MP4 needs `-movflags +use_metadata_tags` so custom tags are visible to ffprobe; Lavf may still own the raw `encoder` atom — the UI Encoder row prefers `GigaMux_version` when present.
 - **OBS Replay Buffer vs Hybrid recording:** Full Hybrid MP4/MOV recordings stamp `encoder=OBS Studio (…)` and an `obs1` brand. Replay Buffer still saves through OBS’s FFmpeg remux path, so those files often show only `encoder=Lavf…` with no OBS tags (same encode settings, different mux on save). Chapters can be missing from replays for the same reason. Upstream is moving Replay onto the Hybrid muxer in [obs-studio#12505](https://github.com/obsproject/obs-studio/pull/12505); until that ships, GigaMux’s Encoder / OBS tags rows are reflecting the container, not a probe miss.
 

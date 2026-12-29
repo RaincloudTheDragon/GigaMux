@@ -1,4 +1,4 @@
-# Build Windows MSI + unzip zip (with Flamenco helpers) and attach them to a draft GitHub Release.
+# Build Windows MSI/zip and Linux tarball/AppImage/Arch package, then attach them to a draft GitHub Release.
 name: Release
 
 on:
@@ -10,23 +10,59 @@ permissions:
   contents: write
 
 jobs:
-  helpers-linux:
-    runs-on: ubuntu-latest
+  helpers-windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Apply winit smb:// DnD patch
-        run: ./scripts/ensure-winit-patch.sh
-      - name: Build Linux gigamux-check
-        run: cargo build -p gigamux-check --release
+      - name: Build Windows gigamux-check
+        env:
+          # Match package.ps1: static CRT so Flamenco workers do not need the VC++ redistributable.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build -p gigamux-check --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: helper-windows
+          path: target/release/gigamux-check.exe
+
+  app-linux:
+    runs-on: ubuntu-22.04
+    needs: helpers-windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI and AppImage build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl file \
+            libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev libvulkan-dev \
+            libfuse2
+      - uses: actions/download-artifact@v8
+        with:
+          name: helper-windows
+          path: _helper_windows
+      - name: Package Linux tarball and AppImage
+        env:
+          GIGAMUX_WINDOWS_HELPER: _helper_windows/gigamux-check.exe
+        run: |
+          chmod +x packaging/linux/package.sh packaging/linux/AppRun scripts/ensure-winit-patch.sh
+          ./packaging/linux/package.sh
       - uses: actions/upload-artifact@v7
         with:
           name: helper-linux
           path: target/release/gigamux-check
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GigaMux-linux-x86_64
+          path: |
+            dist/release/gigamux-*-linux-x86_64.tar.gz
+            dist/release/gigamux-*-linux-x86_64.AppImage
 
   app-windows:
     runs-on: windows-latest
-    needs: helpers-linux
+    needs: app-linux
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -40,7 +76,7 @@ jobs:
       - name: Install WiX
         shell: pwsh
         run: dotnet tool install --global wix --version 5.0.2
-      - name: Package MSI, zip, and checksums
+      - name: Package MSI and zip
         shell: pwsh
         run: ./packaging/windows/package.ps1 -LinuxHelper _helper_linux/gigamux-check
       - uses: actions/upload-artifact@v7
@@ -49,7 +85,67 @@ jobs:
           path: |
             dist/release/gigamux-*-windows-x64.msi
             dist/release/gigamux-*-windows-x64.zip
-            dist/release/SHA256SUMS.txt
+
+  pkg-arch:
+    runs-on: ubuntu-latest
+    needs: app-linux
+    container: archlinux:base-devel
+    steps:
+      - name: Install git for checkout
+        run: pacman -Sy --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: GigaMux-linux-x86_64
+          path: dist/release
+      - name: makepkg gigamux-bin
+        run: |
+          pacman -Syu --noconfirm --needed ffmpeg libxkbcommon wayland libx11 libxcb libxcursor libxi libglvnd vulkan-icd-loader
+          useradd -m builder
+          tarball="$(echo dist/release/gigamux-*-linux-x86_64.tar.gz)"
+          test -f "$tarball"
+          cp "$tarball" packaging/arch/gigamux-bin/
+          # The GitHub Release is not published yet, so pack the tarball this workflow just built.
+          sed -i "s|^source=.*|source=(\"$(basename "$tarball")\")|" packaging/arch/gigamux-bin/PKGBUILD
+          mkdir -p dist/release
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash -lc 'cd packaging/arch/gigamux-bin && PKGDEST="$GITHUB_WORKSPACE/dist/release" makepkg -f --noconfirm'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GigaMux-arch-x86_64
+          path: dist/release/gigamux-bin-*-x86_64.pkg.tar.zst
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [app-windows, app-linux, pkg-arch]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: GigaMux-windows-x64
+          path: dist/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: GigaMux-linux-x86_64
+          path: dist/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: GigaMux-arch-x86_64
+          path: dist/release
+      - name: Write combined SHA256SUMS
+        working-directory: dist/release
+        run: |
+          sha256sum \
+            gigamux-*-windows-x64.msi \
+            gigamux-*-windows-x64.zip \
+            gigamux-*-linux-x86_64.tar.gz \
+            gigamux-*-linux-x86_64.AppImage \
+            gigamux-bin-*-x86_64.pkg.tar.zst \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GigaMux-release
+          path: dist/release/*
       - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
@@ -57,6 +153,9 @@ jobs:
           files: |
             dist/release/gigamux-*-windows-x64.msi
             dist/release/gigamux-*-windows-x64.zip
+            dist/release/gigamux-*-linux-x86_64.tar.gz
+            dist/release/gigamux-*-linux-x86_64.AppImage
+            dist/release/gigamux-bin-*-x86_64.pkg.tar.zst
             dist/release/SHA256SUMS.txt
           generate_release_notes: true
           draft: true

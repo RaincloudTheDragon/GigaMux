@@ -8,7 +8,7 @@ Thanks for helping. Before you start:
 
 ## Setup
 
-The desktop shell is Windows-focused. Linux support will come when I've got the time to hop into my Arch install. Darwin will not be officially supported by me, but I won't reject Darwin-related PRs.
+The desktop shell ships for Windows and Linux. Darwin will not be officially supported by me, but I won't reject Darwin-related PRs. Linux packages are described in [docs/releasing.md](docs/releasing.md) and [packaging/arch](packaging/arch/README.md).
 
 | | |
 | --- | --- |

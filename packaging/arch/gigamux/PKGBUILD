@@ -1,0 +1,39 @@
+# Maintainer: RaincloudTheDragon
+# Source package: builds GigaMux from the GitHub tag. Arch pkgver cannot contain '-', so 0.1.0-alpha.1 → 0.1.0.alpha.1.
+pkgname=gigamux
+_pkgver=0.1.0-alpha.1
+pkgver=0.1.0.alpha.1
+pkgrel=1
+pkgdesc='Visually lossless bulk re-encoder for OBS recordings and Twitch VODs'
+arch=('x86_64')
+url='https://github.com/RaincloudTheDragon/GigaMux'
+license=('Unlicense')
+depends=('ffmpeg' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libglvnd' 'vulkan-icd-loader')
+makedepends=('cargo' 'git' 'curl')
+optdepends=('ffmpeg: VMAF needs a build with libvmaf')
+options=('!debug')
+source=("$pkgname-$_pkgver.tar.gz::$url/archive/v$_pkgver.tar.gz")
+# Fill sha256sums after the tag exists; SKIP is only for local packaging before the first GitHub Release.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$srcdir/GigaMux-$_pkgver"
+  # GitHub source archives may drop the executable bit; ensure-winit-patch uses git apply and curl.
+  bash ./scripts/ensure-winit-patch.sh
+}
+
+build() {
+  cd "$srcdir/GigaMux-$_pkgver"
+  export CARGO_HOME="$srcdir/cargo-home"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked -p GigaMux -p gigamux-check
+}
+
+package() {
+  cd "$srcdir/GigaMux-$_pkgver"
+  install -Dm755 "$srcdir/target/release/GigaMux" "$pkgdir/usr/bin/gigamux"
+  install -Dm755 "$srcdir/target/release/gigamux-check" "$pkgdir/usr/lib/gigamux/helpers/gigamux-check"
+  install -Dm644 packaging/linux/gigamux.desktop "$pkgdir/usr/share/applications/gigamux.desktop"
+  install -Dm644 packaging/linux/gigamux.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/gigamux.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

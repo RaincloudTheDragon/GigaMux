@@ -9,14 +9,17 @@
 
 ## End users (release)
 
-App releases ship both binaries next to `GigaMux.exe`:
+App releases ship both binaries next to the GUI:
 
 ```
-GigaMux.exe
+GigaMux.exe          # Windows zip / MSI
+gigamux              # Linux tarball / AppImage
 helpers/
   gigamux-check.exe
   gigamux-check
 ```
+
+Linux packages keep `helpers/` next to the real binary (tarball, AppImage) or under `/usr/lib/gigamux/helpers/` (pacman / `gigamux-bin`).
 
 Use **Settings → Files → Deploy GigaMux…** and pick the Manager install folder (`flamenco-manager.yaml`). No `cargo build` required.
 
@@ -39,7 +42,7 @@ copy target\release\gigamux-check.exe flamenco\helpers\gigamux-check.exe
 copy target\x86_64-unknown-linux-gnu\release\gigamux-check flamenco\helpers\gigamux-check
 ```
 
-CI (`.github/workflows/release.yml`) builds Win + Linux helpers into both the versioned zip (`gigamux-<version>-windows-x64.zip`) and the MSI, under `helpers/` next to `GigaMux.exe`.
+CI (`.github/workflows/release.yml`) builds Win + Linux helpers into the Windows zip and MSI (`helpers/` next to `GigaMux.exe`) and the Linux tarball, AppImage, and `gigamux-bin` package.
 
 ### Linux `+x` on SMB
 
