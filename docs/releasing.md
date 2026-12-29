@@ -8,17 +8,18 @@ Linux GUI builds run on Ubuntu 22.04 (glibc 2.35) so the binary also starts on n
 
 ## Cutting a release
 
-1. **Bump the version** on `main` (`Cargo.toml` + `Cargo.lock`, and `_pkgver` / `pkgver` in [`packaging/arch`](../packaging/arch/)).
-2. **Tag and push** `v<version>` (for the first alpha: `v0.1.0-alpha.1`). `.github/workflows/release.yml` builds the Windows helper, packages Linux, packages Windows, builds `gigamux-bin`, writes combined checksums, and opens a **draft** release.
-3. **Wait for the draft.** Download the assets from the draft (or from the Actions artifacts if you ran the workflow by hand).
+1. **Bump the version** on `main` (`Cargo.toml` + `Cargo.lock`, and `_pkgver` / `pkgver` in [`packaging/arch`](../packaging/arch/)). Push `main`.
+2. **Run the Release workflow** from the Actions tab (`workflow_dispatch`). Leave `release_tag` empty to use `v` plus the Cargo version (`v0.1.0-alpha.1`). The workflow builds the Windows helper, packages Linux, packages Windows, builds `gigamux-bin`, writes combined checksums, tags that commit, and opens a **draft** release.
+3. **Wait for the draft.** Download the assets from the draft release.
 4. **Check it.** Windows zip: `GigaMux.exe`, `LICENSE`, `helpers/gigamux-check.exe`, `helpers/gigamux-check` at the zip root. Linux tarball: `gigamux`, `LICENSE`, `helpers/gigamux-check`, `helpers/gigamux-check.exe`. Confirm `SHA256SUMS.txt`. Double-click the MSI: Only for me is the default (`%LOCALAPPDATA%\Programs\GigaMux`); Everyone installs to `Program Files\GigaMux`. AppImage: `chmod +x` and run. Arch: `sudo pacman -U` the `.pkg.tar.zst`. ffmpeg must still be on `PATH`. Silent `msiexec /qn` is per-user unless `ALLUSERS=1`.
 5. **Publish** the draft in the GitHub UI.
 
-`workflow_dispatch` builds the same packages and uploads Actions artifacts only; it does not create a release.
+Pushing a matching `v*` tag still starts the same workflow. The tag must equal `v` plus the Cargo version.
 
-Pushing another commit to the same tag is not supported. Bump the version for the next build.
+Bump the version for the next build. Re-running the workflow for the same version refreshes the draft.
 
 AUR submit is documented in [`packaging/arch/README.md`](../packaging/arch/README.md). Recipes stay in this repo until they are published.
+
 ## Local package (Windows)
 
 Need WiX v5 and a Linux `gigamux-check` binary (CI builds that helper on Ubuntu):

@@ -1,17 +1,66 @@
 # Build Windows MSI/zip and Linux tarball/AppImage/Arch package, then attach them to a draft GitHub Release.
+# Manual run matches my Blender extension workflows: dispatch Create Release, download the draft, publish after testing.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional override (default: v{version} from Cargo.toml)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read version and choose the release tag
+        id: ver
+        env:
+          TAG_OVERRIDE: ${{ inputs.release_tag }}
+        run: |
+          version="$(awk '
+            $0 == "[workspace.package]" { in_pkg=1; next }
+            in_pkg && /^\[/ { exit }
+            in_pkg && $1 == "version" { gsub(/"/, "", $3); print $3; exit }
+          ' Cargo.toml)"
+          if [[ -z "$version" ]]; then
+            echo "could not read [workspace.package] version from Cargo.toml" >&2
+            exit 1
+          fi
+          pkgver="${version//-/.}"
+          for pkgbuild in packaging/arch/gigamux/PKGBUILD packaging/arch/gigamux-bin/PKGBUILD; do
+            grep -qx "_pkgver=$version" "$pkgbuild" || { echo "$pkgbuild _pkgver does not match Cargo.toml $version" >&2; exit 1; }
+            grep -qx "pkgver=$pkgver" "$pkgbuild" || { echo "$pkgbuild pkgver does not match $pkgver" >&2; exit 1; }
+          done
+          tag="${TAG_OVERRIDE:-v$version}"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "pushed tag $GITHUB_REF_NAME does not match $tag" >&2
+            exit 1
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "GigaMux $version → draft $tag (prerelease=$prerelease)"
+
   helpers-windows:
     runs-on: windows-latest
+    needs: meta
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -27,7 +76,7 @@ jobs:
 
   app-linux:
     runs-on: ubuntu-22.04
-    needs: helpers-windows
+    needs: [meta, helpers-windows]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +111,7 @@ jobs:
 
   app-windows:
     runs-on: windows-latest
-    needs: app-linux
+    needs: [meta, app-linux]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -88,7 +137,7 @@ jobs:
 
   pkg-arch:
     runs-on: ubuntu-latest
-    needs: app-linux
+    needs: [meta, app-linux]
     container: archlinux:base-devel
     steps:
       - name: Install git for checkout
@@ -117,7 +166,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [app-windows, app-linux, pkg-arch]
+    needs: [meta, app-windows, app-linux, pkg-arch]
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -146,8 +195,7 @@ jobs:
         with:
           name: GigaMux-release
           path: dist/release/*
-      - name: Upload GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Upload draft GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           files: |
@@ -157,7 +205,10 @@ jobs:
             dist/release/gigamux-*-linux-x86_64.AppImage
             dist/release/gigamux-bin-*-x86_64.pkg.tar.zst
             dist/release/SHA256SUMS.txt
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: GigaMux ${{ needs.meta.outputs.version }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           draft: true
           # Suffixes such as -alpha.1 are GitHub prereleases; a plain vX.Y.Z is a full release.
-          prerelease: ${{ contains(github.ref, '-') }}
+          prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
