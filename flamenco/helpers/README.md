@@ -39,7 +39,7 @@ copy target\release\gigamux-check.exe flamenco\helpers\gigamux-check.exe
 copy target\x86_64-unknown-linux-gnu\release\gigamux-check flamenco\helpers\gigamux-check
 ```
 
-CI (`.github/workflows/release.yml`) builds Win + Linux into the release zip under `helpers/`.
+CI (`.github/workflows/release.yml`) builds Win + Linux helpers into both the versioned zip (`gigamux-<version>-windows-x64.zip`) and the MSI, under `helpers/` next to `GigaMux.exe`.
 
 ### Linux `+x` on SMB
 

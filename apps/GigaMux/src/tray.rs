@@ -225,25 +225,10 @@ impl Drop for Live {
     }
 }
 
-/// Simple generated mark (play triangle on a rounded tile); the app ships no icon of its own.
+/// Same generated mark as the window / MSI icon (`app_icon::rgba`).
 fn icon() -> Result<Icon, String> {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            // Rounded-square coverage.
-            let dx = (fx - 16.0).abs() - 10.0;
-            let dy = (fy - 16.0).abs() - 10.0;
-            let d = dx.max(0.0).hypot(dy.max(0.0)) - 5.5;
-            let a = (0.5 - d).clamp(0.0, 1.0);
-            // Right-pointing triangle.
-            let tri = fx >= 11.0 && (fy - 16.0).abs() <= (23.0 - fx) * 0.6;
-            let [r, g, b] = if tri { [255, 255, 255] } else { [52, 120, 220] };
-            rgba.extend([r, g, b, (a * 255.0) as u8]);
-        }
-    }
-    Icon::from_rgba(rgba, N, N).map_err(|e| e.to_string())
+    let (rgba, w, h) = crate::app_icon::rgba();
+    Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "linux")]

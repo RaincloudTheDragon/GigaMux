@@ -628,7 +628,7 @@ fn parse_gpu_list(stderr: &str) -> Result<Vec<NvencDevice>, String> {
     Ok(devices)
 }
 
-/// Workspace crate version (`0.1.0`) plus optional `+` short git SHA from [`build.rs`](../../build.rs).
+/// Workspace crate version (`0.1.0-alpha.1`) plus optional `+` short git SHA from [`build.rs`](../../build.rs).
 pub fn gigamux_version_payload() -> String {
     let ver = env!("CARGO_PKG_VERSION");
     let sha = env!("GIGAMUX_GIT_SHA");
@@ -639,7 +639,7 @@ pub fn gigamux_version_payload() -> String {
     }
 }
 
-/// OBS-style label, e.g. `GigaMux (0.1.0+abcdef12)` or farm `GigaMux[flam] (…)`.
+/// OBS-style label, e.g. `GigaMux (0.1.0-alpha.1+abcdef12)` or farm `GigaMux[flam] (…)`.
 pub fn gigamux_version_label(farm: bool) -> String {
     let payload = gigamux_version_payload();
     if farm {
@@ -660,7 +660,7 @@ pub fn encoder_metadata_tags(
     let label = gigamux_version_label(farm);
     let mut tags = vec![
         ("GigaMux_encoder".into(), sanitize_meta_token(encoder_name)),
-        // Keep `0.1.0+abcdef12` literal (do not run through sanitize_meta_token — it mangles `+` / `.`).
+        // Keep `0.1.0-alpha.1+abcdef12` literal (do not run through sanitize_meta_token — it mangles `+` / `.`).
         ("GigaMux_version".into(), payload),
         // OBS-style; some muxers still overwrite with Lavf — UI prefers GigaMux_* on probe.
         ("encoder".into(), label),

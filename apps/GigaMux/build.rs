@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn main() {
+    embed_windows_icon();
     // Rebuild when helper or shared core sources change (or skip-env flips).
     println!("cargo:rerun-if-changed=../gigamux-check/src");
     println!("cargo:rerun-if-changed=../gigamux-check/Cargo.toml");
@@ -171,6 +172,19 @@ fn which(name: &str) -> bool {
         }
     }
     false
+}
+
+/// Stamp the Windows exe with packaging/windows/gigamux.ico. No-op on other hosts.
+fn embed_windows_icon() {
+    println!("cargo:rerun-if-changed=../../packaging/windows/gigamux.ico");
+    #[cfg(windows)]
+    {
+        let mut res = winres::WindowsResource::new();
+        res.set_icon("../../packaging/windows/gigamux.ico");
+        res.set("ProductName", "GigaMux");
+        res.set("FileDescription", "GigaMux visually lossless bulk re-encoder");
+        res.compile().unwrap_or_else(|e| panic!("embed gigamux.ico: {e}"));
+    }
 }
 
 fn scrub_nested_cargo_env(cmd: &mut Command) {

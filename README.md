@@ -1,6 +1,16 @@
 # GigaMux
 Universal, instant, Visually Lossless bulk re-encoder made in Rust, with ffmpeg as the backend. Built for reducing the file size of OBS recordings and Twitch vods, without losing any perceptible data.
 
+## Download
+
+Windows x64 builds are on [GitHub Releases](https://github.com/RaincloudTheDragon/GigaMux/releases). Current line: **0.1.0-alpha.1** (prerelease).
+
+- `gigamux-<version>-windows-x64.msi` — installer. Default is **Only for me** (`%LOCALAPPDATA%\Programs\GigaMux`, no admin). **Everyone** installs to `Program Files\GigaMux` and asks an administrator. Both add a Start Menu shortcut.
+- `gigamux-<version>-windows-x64.zip` — unzip and run `GigaMux.exe`. Keep the `helpers/` folder next to the exe so Flamenco Deploy can find `gigamux-check`.
+- `SHA256SUMS.txt` — SHA-256 of those two files.
+
+`ffmpeg` still needs to be on `PATH` (see Requirements). Settings stay in `%APPDATA%\GigaMux` for both the installer and the zip. How a release is cut: [docs/releasing.md](docs/releasing.md).
+
 ## Usage
 
 ### Overview & Use Case

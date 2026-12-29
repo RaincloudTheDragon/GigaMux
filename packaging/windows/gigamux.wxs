@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dual-scope MSI: per-user by default, Everyone optional. MSI ProductVersion is numeric (pre-release tags stripped by package.ps1). -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="GigaMux" Manufacturer="GigaMux" Version="$(var.Version)" UpgradeCode="A7C4E291-5D18-4B6F-9C03-1E8A6F2D4B70" Scope="perUserOrMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="GigaMux visually lossless bulk re-encoder" Manufacturer="GigaMux" />
+    <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
+    <!-- Same-version upgrades let 0.1.0-alpha.N builds replace each other (MSI versions are numeric, so every 0.1.0-* is 0.1.0). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of GigaMux is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- MSI caches this icon using its Id as the filename. Advertised shortcuts to an .exe need an .exe icon identifier (ICE50), even when the source is an ICO. -->
+    <Icon Id="GigaMuxIcon.exe" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="GigaMuxIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/RaincloudTheDragon/GigaMux" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/RaincloudTheDragon/GigaMux" />
+
+    <!-- Compile-time default is Program Files; install-policy.wxi points per-user copies at LocalAppData\Programs\GigaMux. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="GigaMux">
+        <Directory Id="HelpersFolder" Name="helpers" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="GigaMux" Level="1">
+      <ComponentGroupRef Id="GigaMuxFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="GigaMuxFiles" Directory="INSTALLFOLDER">
+      <Component Id="GigaMuxApp" Guid="B1D94F20-8A3C-4E17-B6D5-4F0A9C2E7B31">
+        <File Id="GigaMuxExe" Source="$(var.StageDir)\GigaMux.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="GigaMux" Description="GigaMux visually lossless bulk re-encoder" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="GigaMuxIcon.exe" IconIndex="0" />
+        </File>
+        <!-- HKMU follows the install context: HKCU for Only for me, HKLM for Everyone. -->
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\GigaMux.exe" Value="[#GigaMuxExe]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\GigaMux" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+      </Component>
+      <Component Id="GigaMuxLicense" Guid="E4A27C53-1D6F-414A-C908-7C3D2F5B0E64">
+        <File Id="GigaMuxLicenseFile" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="HelperWin" Guid="C2E05A31-9B4D-4F28-A7E6-5A1B0D3F8C42" Directory="HelpersFolder">
+        <File Id="HelperWinExe" Source="$(var.StageDir)\helpers\gigamux-check.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="HelperLinux" Guid="D3F16B42-0C5E-4039-B8F7-6B2C1E4A9D53" Directory="HelpersFolder">
+        <File Id="HelperLinuxBin" Source="$(var.StageDir)\helpers\gigamux-check" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

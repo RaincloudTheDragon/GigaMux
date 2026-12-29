@@ -1,4 +1,6 @@
 //! GigaMux native desktop shell (egui/eframe — no webview).
+// Release builds are a GUI app: no console window next to the egui viewport.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use raw_window_handle::{
     RawWindowHandle, WindowHandle,
 };
 
+mod app_icon;
 #[cfg(windows)]
 mod taskbar_progress;
 mod ffmpeg_idle_pause;
@@ -169,6 +172,10 @@ fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(MAIN_INNER_SIZE)
             .with_title("GigaMux")
+            .with_icon({
+                let (rgba, w, h) = app_icon::rgba();
+                egui::IconData { rgba, width: w, height: h }
+            })
             // Required on Windows — otherwise dropped_files stays empty.
             .with_drag_and_drop(true),
         ..Default::default()

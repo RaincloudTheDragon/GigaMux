@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dual-scope defaults: per-user into LocalAppData\Programs\GigaMux; Everyone into Program Files\GigaMux. Never mix the two copies. -->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Only for me leaves ALLUSERS unset. Publishing ALLUSERS=2 makes FindRelatedProducts treat the run as per-machine and skip the existing per-user copy. -->
+  <Property Id="INSTALLFOLDER" Secure="yes" />
+  <Property Id="GIGAMUX_SCOPE" Value="user" Secure="yes" />
+  <Property Id="GIGAMUX_USER_DIR" Secure="yes">
+    <RegistrySearch Id="GigaMuxUserDirSearch" Root="HKCU" Key="Software\GigaMux" Name="InstallDir" Type="raw" />
+  </Property>
+  <Property Id="GIGAMUX_MACHINE_DIR" Secure="yes">
+    <RegistrySearch Id="GigaMuxMachineDirSearch" Root="HKLM" Key="Software\GigaMux" Name="InstallDir" Type="raw" />
+  </Property>
+  <SetProperty Id="GIGAMUX_SCOPE" Action="GigaMuxPreferMachineScope" Value="machine" After="AppSearch" Sequence="ui" Condition="ALLUSERS = 1 OR (GIGAMUX_MACHINE_DIR AND NOT GIGAMUX_USER_DIR)" />
+  <!-- Silent default is per-user. Clear WiX's ALLUSERS=2 before FindRelatedProducts so upgrades find the existing per-user copy. -->
+  <SetProperty Id="ALLUSERS" Action="GigaMuxSilentClearAllUsers" Value="{}" Before="FindRelatedProducts" Sequence="execute" Condition="ALLUSERS = 2" />
+  <SetProperty Id="MSIINSTALLPERUSER" Action="GigaMuxSilentPerUser" Value="1" Before="FindRelatedProducts" Sequence="execute" Condition="ALLUSERS &lt;&gt; 1" />
+  <!-- Silent and UI: pick the folder for the chosen context before costing. Remembered upgrades keep their existing path. -->
+  <SetProperty Id="INSTALLFOLDER" Action="GigaMuxRestoreUserFolder" Value="[GIGAMUX_USER_DIR]" Before="CostInitialize" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS &lt;&gt; 1 AND GIGAMUX_USER_DIR" />
+  <SetProperty Id="INSTALLFOLDER" Action="GigaMuxRestoreMachineFolder" Value="[GIGAMUX_MACHINE_DIR]" Before="GigaMuxRestoreUserFolder" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1 AND GIGAMUX_MACHINE_DIR" />
+  <SetProperty Id="INSTALLFOLDER" Action="GigaMuxDefaultMachineFolder" Value="[ProgramFiles64Folder]GigaMux\" After="GigaMuxRestoreUserFolder" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1" />
+  <SetProperty Id="INSTALLFOLDER" Action="GigaMuxDefaultUserFolder" Value="[LocalAppDataFolder]Programs\GigaMux\" After="GigaMuxDefaultMachineFolder" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS &lt;&gt; 1" />
+  <Launch Condition="Installed OR ALLUSERS &lt;&gt; 1 OR NOT GIGAMUX_USER_DIR" Message="GigaMux is already installed for your account. Choose Only for me to update it, or uninstall that copy before changing who it is installed for." />
+  <Launch Condition="Installed OR ALLUSERS = 1 OR NOT GIGAMUX_MACHINE_DIR" Message="GigaMux is already installed for everyone. Choose Everyone to update it, or pass ALLUSERS=1 to msiexec. Uninstall that copy before changing who it is installed for." />
+  <UI>
+    <Dialog Id="GigaMuxScopeDlg" Width="370" Height="220" Title="[ProductName] Setup" NoMinimize="yes">
+      <Control Id="Title" Type="Text" X="20" Y="15" Width="330" Height="30" Text="Who should use [ProductName]?" />
+      <Control Id="Info" Type="Text" X="20" Y="50" Width="330" Height="36" Text="Only for me is the default and needs no administrator permission. Everyone installs under Program Files and asks an administrator." />
+      <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="92" Width="330" Height="60" Property="GIGAMUX_SCOPE">
+        <RadioButtonGroup Property="GIGAMUX_SCOPE">
+          <RadioButton Value="user" X="0" Y="0" Width="330" Height="20" Text="Only for me (no administrator permission needed)" />
+          <RadioButton Value="machine" X="0" Y="30" Width="330" Height="20" Text="Everyone on this computer (asks an administrator)" />
+        </RadioButtonGroup>
+      </Control>
+      <Control Id="Next" Type="PushButton" X="214" Y="182" Width="66" Height="20" Default="yes" Text="Install">
+        <Publish Property="ALLUSERS" Value="1" Order="1" Condition="GIGAMUX_SCOPE = &quot;machine&quot;" />
+        <Publish Property="ALLUSERS" Value="{}" Order="2" Condition="GIGAMUX_SCOPE = &quot;user&quot;" />
+        <Publish Property="MSIINSTALLPERUSER" Value="{}" Order="3" Condition="GIGAMUX_SCOPE = &quot;machine&quot;" />
+        <Publish Property="MSIINSTALLPERUSER" Value="1" Order="4" Condition="GIGAMUX_SCOPE = &quot;user&quot;" />
+        <Publish Event="EndDialog" Value="Return" Order="5" />
+      </Control>
+      <Control Id="Cancel" Type="PushButton" X="290" Y="182" Width="60" Height="20" Cancel="yes" Text="Cancel">
+        <Publish Event="EndDialog" Value="Exit" />
+      </Control>
+    </Dialog>
+  </UI>
+  <InstallUISequence>
+    <Show Dialog="GigaMuxScopeDlg" After="GigaMuxPreferMachineScope" Condition="NOT Installed AND NOT REMOVE AND UILevel = 5" />
+    <!-- Related-product discovery runs once, so full UI must choose its context first. -->
+    <FindRelatedProducts After="GigaMuxScopeDlg" />
+  </InstallUISequence>
+</Include>

@@ -1,4 +1,4 @@
-# Build a Windows app zip with both Flamenco helpers so Deploy works without cargo.
+# Build Windows MSI + unzip zip (with Flamenco helpers) and attach them to a draft GitHub Release.
 name: Release
 
 on:
@@ -33,28 +33,32 @@ jobs:
       - name: Apply winit smb:// DnD patch
         shell: bash
         run: ./scripts/ensure-winit-patch.sh
-      - name: Build GigaMux + Windows helper
-        run: cargo build -p GigaMux -p gigamux-check --release
       - uses: actions/download-artifact@v8
         with:
           name: helper-linux
           path: _helper_linux
-      - name: Stage release layout
+      - name: Install WiX
         shell: pwsh
-        run: |
-          $stage = "dist/GigaMux"
-          New-Item -ItemType Directory -Force -Path "$stage/helpers" | Out-Null
-          Copy-Item target/release/GigaMux.exe "$stage/GigaMux.exe"
-          Copy-Item target/release/gigamux-check.exe "$stage/helpers/gigamux-check.exe"
-          Copy-Item _helper_linux/gigamux-check "$stage/helpers/gigamux-check"
-          Compress-Archive -Path "$stage/*" -DestinationPath dist/GigaMux-windows-x64.zip -Force
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Package MSI, zip, and checksums
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -LinuxHelper _helper_linux/gigamux-check
       - uses: actions/upload-artifact@v7
         with:
           name: GigaMux-windows-x64
-          path: dist/GigaMux-windows-x64.zip
-      - name: Upload GitHub Release asset
+          path: |
+            dist/release/gigamux-*-windows-x64.msi
+            dist/release/gigamux-*-windows-x64.zip
+            dist/release/SHA256SUMS.txt
+      - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
-          files: dist/GigaMux-windows-x64.zip
+          files: |
+            dist/release/gigamux-*-windows-x64.msi
+            dist/release/gigamux-*-windows-x64.zip
+            dist/release/SHA256SUMS.txt
           generate_release_notes: true
+          draft: true
+          # Suffixes such as -alpha.1 are GitHub prereleases; a plain vX.Y.Z is a full release.
+          prerelease: ${{ contains(github.ref, '-') }}
