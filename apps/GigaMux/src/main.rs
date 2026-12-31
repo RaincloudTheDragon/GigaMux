@@ -1218,11 +1218,19 @@ impl GigaMuxApp {
         app.push_session(format!("—— session start {started} ——"));
         // Probe is RAM-only (no disk cache); log what we saw at launch.
         app.push_session(format!("HW probe (launch): {}", app.hw.summary_line()));
+        app.push_staged_helper_status();
         // Pref on at launch: one immediate idle pass, then 5m/1h cadence after each finish.
         if app.prefs.auto_vmaf_when_idle {
             app.schedule_auto_vmaf(Duration::ZERO);
         }
         app
+    }
+
+    /// Healthy status for the Flamenco helper staged beside the build (not a warning).
+    fn push_staged_helper_status(&mut self) {
+        if let Some(path) = option_env!("GIGAMUX_STAGED_HELPER") {
+            self.push_session(format!("staged helper {path}"));
+        }
     }
 
     /// Live re-probe NVENC/QSV into RAM + session log. Never trust a prior snapshot.
@@ -3087,6 +3095,7 @@ impl GigaMuxApp {
             parts.push("session log".into());
             let started = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
             self.push_session(format!("—— session start {started} ——"));
+            self.push_staged_helper_status();
         }
         if p.file_logs {
             self.file_logs.clear();
@@ -11530,6 +11539,9 @@ fn log_line_color(line: &str) -> egui::Color32 {
         || lower.contains("out_time=")
     {
         egui::Color32::from_rgb(180, 120, 220)
+    } else if lower.starts_with("staged helper") {
+        // Staged Flamenco helper is a healthy build status, not a warning.
+        egui::Color32::from_rgb(90, 200, 120)
     } else if lower.starts_with("warn")
         || lower.contains("skip")
         || lower.contains("cancel")

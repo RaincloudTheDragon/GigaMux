@@ -65,6 +65,7 @@ fn main() {
             &helpers_dir.join("gigamux-check"),
         );
     }
+    note_staged_helpers(&helpers_dir);
 }
 
 /// `cargo build -p gigamux-check` (optional `--target`) matching the current profile.
@@ -129,7 +130,20 @@ fn copy_helper(src: &Path, dest: &Path) {
     fs::copy(src, dest).unwrap_or_else(|e| {
         panic!("copy {} → {}: {e}", src.display(), dest.display())
     });
-    println!("cargo:warning=staged helper {}", dest.display());
+}
+
+/// Publish staged helper paths to the app as a normal status, not a cargo warning.
+fn note_staged_helpers(dir: &Path) {
+    let mut parts = Vec::new();
+    for name in ["gigamux-check.exe", "gigamux-check"] {
+        let path = dir.join(name);
+        if path.is_file() {
+            parts.push(path.display().to_string());
+        }
+    }
+    if !parts.is_empty() {
+        println!("cargo:rustc-env=GIGAMUX_STAGED_HELPER={}", parts.join(" · "));
+    }
 }
 
 /// Prefer the portable zig used by the prior Windows→Linux helper workflow.
