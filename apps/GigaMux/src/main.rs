@@ -4918,8 +4918,8 @@ impl GigaMuxApp {
         self.scroll_sel_into_view = true;
     }
 
-    /// No selection: Home/End/PgUp/PgDn select the first file, preferring the pane under the pointer.
-    fn activate_first_list_item(&mut self, ctx: &egui::Context) {
+    /// No selection: Home/PgUp/PgDn select the first file and End selects the last, preferring the pane under the pointer.
+    fn activate_edge_list_item(&mut self, ctx: &egui::Context, to_end: bool) {
         if self.active.is_some() {
             return;
         }
@@ -4935,7 +4935,8 @@ impl GigaMuxApp {
             None if !self.names_for(FileSide::Output).is_empty() => FileSide::Output,
             None => return,
         };
-        let Some(name) = self.names_for(side).into_iter().next() else {
+        let names = self.names_for(side);
+        let Some(name) = (if to_end { names.last() } else { names.first() }).cloned() else {
             return;
         };
         self.select_file(side, name);
@@ -6104,10 +6105,10 @@ impl GigaMuxApp {
             }
         }
         // List nav: ↑/↓ step; Ctrl+↑/↓ + Home/End jump edges; Shift+Home/End/PgUp/PgDn range-select.
-        // With nothing selected, Home/End/PgUp/PgDn select the first file (Explorer-style focus).
+        // With nothing selected, Home/PgUp/PgDn select the first file and End selects the last.
         if home {
             if self.active.is_none() {
-                self.activate_first_list_item(ctx);
+                self.activate_edge_list_item(ctx, false);
             } else if shift {
                 self.navigate_list_edge_extend(true);
             } else {
@@ -6115,7 +6116,7 @@ impl GigaMuxApp {
             }
         } else if end {
             if self.active.is_none() {
-                self.activate_first_list_item(ctx);
+                self.activate_edge_list_item(ctx, true);
             } else if shift {
                 self.navigate_list_edge_extend(false);
             } else {
@@ -6127,7 +6128,7 @@ impl GigaMuxApp {
             self.navigate_list_edge(false);
         } else if page_up {
             if self.active.is_none() {
-                self.activate_first_list_item(ctx);
+                self.activate_edge_list_item(ctx, false);
             } else {
                 let page = self.folder_page_rows.max(1) as isize;
                 if shift {
@@ -6138,7 +6139,7 @@ impl GigaMuxApp {
             }
         } else if page_down {
             if self.active.is_none() {
-                self.activate_first_list_item(ctx);
+                self.activate_edge_list_item(ctx, false);
             } else {
                 let page = self.folder_page_rows.max(1) as isize;
                 if shift {
