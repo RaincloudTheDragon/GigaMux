@@ -177,7 +177,7 @@ pub fn ensure_chunk_file(
         argv[1..].iter().map(String::as_str).collect()
     };
     // Inherit stdio so Flamenco captures live `-stats` (`.output()` buffers until exit → silent task log).
-    let status = Command::new(exe)
+    let status = crate::ffmpeg_active::tool_command(exe)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -272,7 +272,7 @@ pub fn ensure_out_file(
         argv[1..].iter().map(String::as_str).collect()
     };
     // Inherit stdio so Flamenco captures live `-stats`.
-    let status = Command::new(exe)
+    let status = crate::ffmpeg_active::tool_command(exe)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -720,7 +720,7 @@ fn probe_last_video_pts(
         args.extend(["-read_intervals", iv]);
     }
     args.extend(["-show_entries", "packet=pts_time", "-of", "csv=p=0"]);
-    match crate::ffmpeg_active::command_output(Command::new("ffprobe").args(&args)) {
+    match crate::ffmpeg_active::command_output(crate::ffmpeg_active::tool_command("ffprobe").args(&args)) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
             // libaom choking on NVENC level indices floods stderr and stalls — treat as unreadable.

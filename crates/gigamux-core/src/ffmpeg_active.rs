@@ -6,6 +6,8 @@
 
 use std::collections::HashSet;
 use std::io;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -18,6 +20,88 @@ static TOOLS_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 /// In-flight ffprobe/ffmpeg PIDs from [`command_output`] (preview enrich, thumbs, peeks).
 static TOOL_PIDS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// `Command` for ffmpeg / ffprobe (bare name or explicit path). Every app spawn goes through here.
+///
+/// Windows: Chocolatey installs `ffmpeg.exe` / `ffprobe.exe` as ~390 KB ShimGen launchers in `chocolatey\bin`, and each launcher starts the real binary as a child with its own console. The GUI release build has no console, so every shim call opened a new console window (preview probes hundreds of files at launch). Resolve the real binary from the shim's embedded target and start it with `CREATE_NO_WINDOW`; piped or inherited stdio still works without a console.
+pub fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new(windows_real_tool(program.as_ref()));
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
+}
+
+/// Follow a Chocolatey shim to its target binary; any other program (or a shim whose target is missing) is returned unchanged.
+#[cfg(windows)]
+fn windows_real_tool(program: &std::ffi::OsStr) -> std::ffi::OsString {
+    let given = Path::new(program);
+    let mut names = vec![given.to_path_buf()];
+    if given.extension().is_none() {
+        names.push(given.with_extension("exe"));
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if given.components().count() > 1 {
+        candidates.extend(names);
+    } else if let Some(path) = std::env::var_os("PATH") {
+        // Same search order as CreateProcess: application directory, then PATH.
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            candidates.extend(names.iter().map(|n| dir.join(n)));
+        }
+        for dir in std::env::split_paths(&path) {
+            candidates.extend(names.iter().map(|n| dir.join(n)));
+        }
+    }
+    let Some(found) = candidates.into_iter().find(|c| c.is_file()) else {
+        return program.to_os_string();
+    };
+    shim_target(&found).map(Into::into).unwrap_or_else(|| program.to_os_string())
+}
+
+/// Real binary behind a ShimGen launcher. Shims are small .NET exes containing the target path as UTF-16 (`..\lib\<pkg>\tools\...`, relative to the shim directory); a native ffmpeg build never contains that string.
+#[cfg(windows)]
+fn shim_target(exe: &Path) -> Option<PathBuf> {
+    const SHIM_MAX_BYTES: u64 = 2 << 20;
+    if std::fs::metadata(exe).ok()?.len() > SHIM_MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(exe).ok()?;
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    // ShimGen stores the path from an odd byte offset in practice; scan both alignments.
+    for start in 0..2.min(bytes.len()) {
+        let text = if start == 0 {
+            String::from_utf16_lossy(&wide)
+        } else {
+            let odd: Vec<u16> = bytes[1..]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&odd)
+        };
+        let Some(at) = text.find("..\\lib\\") else {
+            continue;
+        };
+        let rel: String = text[at..].chars().take_while(|c| *c >= ' ' && *c != '\u{FFFD}').collect();
+        if !rel.to_ascii_lowercase().ends_with(".exe") {
+            continue;
+        }
+        let target = exe.parent()?.join(rel);
+        if target.is_file() {
+            return Some(target);
+        }
+    }
+    None
+}
 
 /// Register `pid` as the active ffmpeg until [`ActiveFfmpegGuard`] drops.
 pub fn set_active_ffmpeg_pid(pid: u32) {

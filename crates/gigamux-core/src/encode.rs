@@ -1054,7 +1054,7 @@ fn run_ffmpeg(
     mut on_line: impl FnMut(String, Option<f64>),
 ) -> Result<(), String> {
     let (prog, args) = argv.split_first().ok_or_else(|| "empty ffmpeg argv".to_string())?;
-    let spawned = Command::new(prog)
+    let spawned = crate::ffmpeg_active::tool_command(prog)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

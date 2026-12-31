@@ -461,7 +461,7 @@ pub fn list_nvenc_devices() -> Result<Vec<NvencDevice>, String> {
 /// Devices reported by ffmpeg `-gpu list` for an NVENC encoder (inventory + SM/generation).
 /// Note: `av1_nvenc -gpu list` still lists pre-Ada cards — set [`NvencDevice::av1`] via smoke.
 pub fn list_nvenc_devices_for(encoder: &str) -> Result<Vec<NvencDevice>, String> {
-    let output = Command::new("ffmpeg")
+    let output = crate::ffmpeg_active::tool_command("ffmpeg")
         .args([
             "-hide_banner",
             "-f",
@@ -490,7 +490,7 @@ pub fn nvenc_encoder_works(encoder: &str, gpu: Option<u32>) -> bool {
         Some(i) => i.to_string(),
         None => "any".to_string(),
     };
-    Command::new("ffmpeg")
+    crate::ffmpeg_active::tool_command("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
@@ -540,7 +540,7 @@ pub fn av1_nvenc_available() -> bool {
 
 /// True when Intel QSV can open `vp9_qsv` (false on AMD / Intel F / no iGPU / missing ffmpeg QSV).
 pub fn qsv_vp9_available() -> bool {
-    Command::new("ffmpeg")
+    crate::ffmpeg_active::tool_command("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
