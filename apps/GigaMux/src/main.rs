@@ -3033,7 +3033,7 @@ impl GigaMuxApp {
             parts.push("hardware".into());
         }
         if p.bitrate {
-            self.prefs.use_peak_bitrate = d.use_peak_bitrate;
+            self.prefs.ceiling_mode = d.ceiling_mode;
             for &b in &TestBatch::ALL {
                 self.prefs.slot_mut(b).maxrate_override_k = d.slot(b).maxrate_override_k;
                 self.prefs.slot_mut(b).cq_override = d.slot(b).cq_override;
@@ -3326,7 +3326,7 @@ impl GigaMuxApp {
         let preserve_obs_metadata = self.prefs.preserve_obs_metadata;
         let preserve_mtime = self.prefs.preserve_mtime;
         let write_encoder_metadata = self.prefs.write_encoder_metadata;
-        let use_peak_bitrate = self.prefs.use_peak_bitrate;
+        let ceiling_mode = self.prefs.ceiling_mode;
         let check_exe = self.prefs.flamenco_check_exe.clone();
         let scripts_dir_owned = self.prefs.flamenco_scripts_dir.clone();
         let nvenc_gen_isol = self.prefs.flamenco_nvenc_gen_isolation;
@@ -3437,7 +3437,7 @@ impl GigaMuxApp {
                     preserve_obs_metadata,
                     preserve_mtime,
                     write_encoder_metadata,
-                    use_peak_bitrate,
+                    ceiling_mode,
                     slot: slot.clone(),
                     test_batch,
                     // Alpha hybrid: chunks apply to libvpx alpha (and optional QSV color).
@@ -4808,7 +4808,7 @@ impl GigaMuxApp {
             preserve_obs_metadata: self.prefs.preserve_obs_metadata,
             preserve_mtime: self.prefs.preserve_mtime,
             write_encoder_metadata: self.prefs.write_encoder_metadata,
-            use_peak_bitrate: self.prefs.use_peak_bitrate,
+            ceiling_mode: self.prefs.ceiling_mode,
             test_mode: self.prefs.test_mode,
             test_slot_count: self.prefs.test_slot_count,
             slot1,
@@ -7321,7 +7321,7 @@ impl GigaMuxApp {
         }
     }
 
-    /// Optional maxrate kbps next to Use hardware; empty = automatic ceiling.
+    /// Optional maxrate kbps next to Use hardware; empty = ceiling from the mode chip.
     fn ui_maxrate_override(&mut self, ui: &mut egui::Ui, batch: TestBatch) {
         let idx = Self::batch_edit_idx(batch);
         ui.label(egui::RichText::new("Maxrate").weak().small());
@@ -7334,13 +7334,19 @@ impl GigaMuxApp {
                     .id_salt(format!("maxrate_{idx}")),
             )
             .on_hover_text(
-                "Override automatic encode maxrate (kbps). Leave empty for auto from source avg/peak.",
+                "Override encode maxrate (kbps). Leave empty to use the chip: Peak / Auto peak / Auto avg.",
             );
         if edit.lost_focus() || (edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
             self.commit_maxrate_override_edit(batch);
         }
         ui.label(egui::RichText::new("kbps").weak().small());
+        // Same click-to-cycle chip as codec/container. Order: Peak → Auto peak → Auto avg.
+        let mode = self.prefs.ceiling_mode;
+        if select_codec_chip(ui, mode.label(), true, true) {
+            self.prefs.ceiling_mode = mode.next();
+            let _ = prefs::save(&self.prefs);
+        }
     }
 
     /// Apply the CQ draft for `batch` into prefs (empty → default 0; invalid → keep previous).
@@ -9110,7 +9116,7 @@ impl GigaMuxApp {
         }
     }
 
-    /// Encode tab: hardware, GPU, maxrate, peak ceiling (active test slots when test mode).
+    /// Encode tab: hardware, GPU, maxrate (active test slots when test mode).
     /// CQ is prefs-only (advanced); not shown here.
     fn ui_settings_encode(&mut self, ui: &mut egui::Ui) {
         if self.prefs.test_mode {
@@ -9197,18 +9203,6 @@ impl GigaMuxApp {
             )
             .on_hover_text(
                 "Stamp GigaMux (version[+git SHA]), GigaMux_encoder, and GigaMux_hw into output files. Farm adds GigaMux[flam] / GigaMux_farm.",
-            )
-            .changed()
-        {
-            let _ = prefs::save(&self.prefs);
-        }
-        if ui
-            .checkbox(
-                &mut self.prefs.use_peak_bitrate,
-                "Ceiling from peak rate",
-            )
-            .on_hover_text(
-                "Off (default): use average video bitrate. On: use 1s video peak.",
             )
             .changed()
         {

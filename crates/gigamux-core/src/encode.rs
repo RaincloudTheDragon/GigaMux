@@ -25,7 +25,7 @@ use crate::probe::{
     video_ceiling_k, video_codec_name, video_color_meta, video_has_alpha, video_pix_fmt,
     RgbaThumb, VideoColorMeta,
 };
-use crate::prefs::EncodeSlot;
+use crate::prefs::{CeilingMode, EncodeSlot};
 use crate::targets::{
     audio_encode_for, delivery_pix_fmt, AlphaVideo, AudioEncode, OpaqueVideo, OutContainer,
     TestBatch,
@@ -85,8 +85,8 @@ pub struct EncodeOptions {
     pub preserve_mtime: bool,
     /// Write `GigaMux_encoder` / `GigaMux_hw` into outputs.
     pub write_encoder_metadata: bool,
-    /// Ceiling from 1s video peak when true; otherwise average rate.
-    pub use_peak_bitrate: bool,
+    /// Empty Maxrate ceiling source (Peak / Auto peak / Auto avg).
+    pub ceiling_mode: CeilingMode,
     /// Multi full-frame A/B: write `test1_*`…`testN_*` with `slot1`… matching `test_slot_count`.
     pub test_mode: bool,
     /// Active test slot count when `test_mode` (clamped 2..=4). Ignored when test mode off.
@@ -126,7 +126,8 @@ pub struct FarmEncodeRequest {
     /// Copy input mtime onto the final deliver after farm `final-check`.
     pub preserve_mtime: bool,
     pub write_encoder_metadata: bool,
-    pub use_peak_bitrate: bool,
+    /// Empty Maxrate ceiling source (Peak / Auto peak / Auto avg).
+    pub ceiling_mode: CeilingMode,
     pub slot: EncodeSlot,
     /// `None` = normal deliver name; `Some` = `test1_` / `test2_` prefix.
     pub test_batch: Option<TestBatch>,
@@ -1430,7 +1431,7 @@ pub fn run_batch(
             duration_s,
         });
         let (auto_k, auto_label) =
-            video_ceiling_k(&input, &info, opts.use_peak_bitrate);
+            video_ceiling_k(&input, &info, opts.ceiling_mode.use_peak());
         // Manual override replaces auto ceiling so users can raise (or lower) maxrate.
         let (bitrate_k, src_label) = match slot.maxrate_override_k.filter(|&k| k > 0) {
             Some(k) => (k, format!("override {k}k (auto {auto_k}k / {auto_label})")),
@@ -1675,7 +1676,7 @@ pub fn build_farm_ffmpeg_argv(req: &FarmEncodeRequest) -> Result<FarmFfmpegComma
     }
     let container = req.slot.container_for(has_alpha);
     let output = deliver_path(&req.input, &req.output_dir, container, req.test_batch);
-    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.use_peak_bitrate);
+    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.ceiling_mode.use_peak());
     let (bitrate_k, bitrate_label) = match req.slot.maxrate_override_k.filter(|&k| k > 0) {
         Some(k) => (k, format!("override {k}k (auto {auto_k}k / {auto_label})")),
         None => (auto_k, auto_label),
@@ -1805,7 +1806,7 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
         .unwrap_or("out");
     let ext = container.ext();
     let chunk_paths = list_chunk_paths(&req.output_dir, stem, chunks, ext);
-    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.use_peak_bitrate);
+    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.ceiling_mode.use_peak());
     let (bitrate_k, bitrate_label) = match req.slot.maxrate_override_k.filter(|&k| k > 0) {
         Some(k) => (k, format!("override {k}k (auto {auto_k}k / {auto_label})")),
         None => (auto_k, auto_label),
@@ -2312,7 +2313,7 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
     // Drop stale flat IVF / plane temps (and legacy `{stem}.hybrid/`) so ensure-chunk `-n` cannot reuse wrong splits.
     clear_flat_hybrid_temps(&req.output_dir, &stem)?;
 
-    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.use_peak_bitrate);
+    let (auto_k, auto_label) = video_ceiling_k(&req.input, &info, req.ceiling_mode.use_peak());
     let (bitrate_k, bitrate_label) = match req.slot.maxrate_override_k.filter(|&k| k > 0) {
         Some(k) => (k, format!("override {k}k (auto {auto_k}k / {auto_label})")),
         None => (auto_k, auto_label),

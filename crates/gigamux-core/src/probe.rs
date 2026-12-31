@@ -1324,7 +1324,7 @@ pub fn video_peak_bitrate_k(path: &Path, info: &Value) -> (u32, String) {
     )
 }
 
-/// Encode ceiling kbps: average by default (CBR-oriented); optional 1s peak.
+/// Encode ceiling kbps: average when `use_peak` is false (CBR-oriented); 1s peak when true.
 pub fn video_ceiling_k(path: &Path, info: &Value, use_peak: bool) -> (u32, String) {
     if use_peak {
         return video_peak_bitrate_k(path, info);

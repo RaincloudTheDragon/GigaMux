@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gigamux_core::encode::{run_batch, EncodeEvent, EncodeOptions};
 use gigamux_core::gpu::{probe_local_encoders, GpuChoice};
-use gigamux_core::prefs::EncodeSlot;
+use gigamux_core::prefs::{CeilingMode, EncodeSlot};
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -21,7 +21,7 @@ fn main() {
         preserve_obs_metadata: false,
         preserve_mtime: true,
         write_encoder_metadata: true,
-        use_peak_bitrate: false,
+        ceiling_mode: CeilingMode::AutoAvg,
         test_mode: false,
         test_slot_count: 2,
         slot1: EncodeSlot::default(),

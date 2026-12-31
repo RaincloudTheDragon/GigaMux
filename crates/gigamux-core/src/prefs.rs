@@ -101,6 +101,43 @@ impl EncodeSlot {
     }
 }
 
+/// Auto maxrate source. Chip cycle: Peak → AutoPeak → AutoAvg → Peak. Default AutoAvg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CeilingMode {
+    /// Ceiling from the source 1s video peak.
+    Peak,
+    /// Auto-determine the ceiling from the source 1s video peak.
+    AutoPeak,
+    /// Auto-determine the ceiling from the source average video bitrate (CBR-oriented).
+    #[default]
+    AutoAvg,
+}
+
+impl CeilingMode {
+    pub const ALL: [Self; 3] = [Self::Peak, Self::AutoPeak, Self::AutoAvg];
+
+    /// Short chip label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Peak => "Peak",
+            Self::AutoPeak => "Auto peak",
+            Self::AutoAvg => "Auto avg",
+        }
+    }
+
+    /// Cycle Peak → Auto peak → Auto avg → …
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|&x| x == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Peak and Auto peak both read the 1s video peak; Auto avg reads the average.
+    pub fn use_peak(self) -> bool {
+        !matches!(self, Self::AutoAvg)
+    }
+}
+
 /// Persisted UI / encode settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prefs {
@@ -113,9 +150,9 @@ pub struct Prefs {
     /// Stamp `GigaMux_encoder` / `GigaMux_hw` into output containers. Default on.
     #[serde(default = "default_true")]
     pub write_encoder_metadata: bool,
-    /// When true, encode ceiling uses 1s video peak; default is average rate (CBR-oriented).
+    /// Empty Maxrate ceiling: Peak / Auto peak use 1s video peak; Auto avg (default) uses average rate.
     #[serde(default)]
-    pub use_peak_bitrate: bool,
+    pub ceiling_mode: CeilingMode,
     /// Multi full-frame A/B encodes (`test1_*`…`testN_*`, N = `test_slot_count`).
     #[serde(default)]
     pub test_mode: bool,
@@ -218,7 +255,7 @@ impl Default for Prefs {
             preserve_obs_metadata: false,
             preserve_mtime: true,
             write_encoder_metadata: true,
-            use_peak_bitrate: false,
+            ceiling_mode: CeilingMode::AutoAvg,
             test_mode: false,
             test_slot_count: 2,
             slot1: EncodeSlot::default(),
@@ -405,7 +442,10 @@ pub fn load() -> Prefs {
     };
     let mut prefs = match fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Prefs>(&text) {
-            Ok(p) => p,
+            Ok(mut p) => {
+                apply_legacy_ceiling_mode(&mut p, &text);
+                p
+            }
             Err(e) => {
                 // Keep evidence — silent unwrap_or_default previously wiped real prefs on schema clash.
                 let bad = path.with_extension("json.bad");
@@ -425,6 +465,19 @@ pub fn load() -> Prefs {
     };
     prefs.sanitize_targets();
     prefs
+}
+
+/// Older prefs stored `use_peak_bitrate` instead of `ceiling_mode`. True becomes Auto peak.
+fn apply_legacy_ceiling_mode(prefs: &mut Prefs, text: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
+    if v.get("ceiling_mode").is_some() {
+        return;
+    }
+    if v.get("use_peak_bitrate").and_then(|x| x.as_bool()) == Some(true) {
+        prefs.ceiling_mode = CeilingMode::AutoPeak;
+    }
 }
 
 /// Save prefs to AppData (creates directory if needed). Rotates `prefs.json.bak` first.
@@ -462,6 +515,7 @@ pub fn import_profile(path: &Path) -> Result<Prefs, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read profile: {e}"))?;
     let mut prefs: Prefs =
         serde_json::from_str(&text).map_err(|e| format!("parse profile: {e}"))?;
+    apply_legacy_ceiling_mode(&mut prefs, &text);
     prefs.sanitize_targets();
     Ok(prefs)
 }
@@ -485,6 +539,19 @@ mod tests {
         let back: Prefs = serde_json::from_str(&text).unwrap();
         assert_eq!(back.slot1.gpu, GpuChoice::Index(0));
         assert_eq!(back.input_dir, p.input_dir);
+    }
+
+    #[test]
+    fn legacy_use_peak_bitrate_becomes_auto_peak() {
+        let mut p = Prefs::default();
+        apply_legacy_ceiling_mode(&mut p, r#"{"use_peak_bitrate":true}"#);
+        assert_eq!(p.ceiling_mode, CeilingMode::AutoPeak);
+        let mut kept = Prefs {
+            ceiling_mode: CeilingMode::Peak,
+            ..Prefs::default()
+        };
+        apply_legacy_ceiling_mode(&mut kept, r#"{"ceiling_mode":"peak","use_peak_bitrate":true}"#);
+        assert_eq!(kept.ceiling_mode, CeilingMode::Peak);
     }
 }
 
