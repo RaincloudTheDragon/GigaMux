@@ -8427,7 +8427,8 @@ impl GigaMuxApp {
                 let fill = ui.available_size().max(egui::vec2(1.0, 24.0));
                 let blank = ui.allocate_response(fill, egui::Sense::click_and_drag());
 
-                let list_rect = ui.min_rect().union(blank.rect);
+                // Clip to the visible viewport: scrolled content's min_rect extends over Targets, so a maxrate click would otherwise count as empty-list space and clear the selection.
+                let list_rect = ui.min_rect().union(blank.rect).intersect(ui.clip_rect());
                 let (pressed, down, released, additive, pointer) = ui.ctx().input(|i| {
                     (
                         i.pointer.primary_pressed(),
