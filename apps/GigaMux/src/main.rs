@@ -5568,6 +5568,29 @@ impl GigaMuxApp {
         ctx.request_repaint();
     }
 
+    /// Remove one basename from the in-memory listing so the virtualized row vanishes this frame; the background scan still reconciles from disk.
+    fn drop_listed_file(&mut self, side: FileSide, name: &str) {
+        let files = match side {
+            FileSide::Input => &mut self.input_files,
+            FileSide::Output => &mut self.output_files,
+        };
+        let before = files.len();
+        files.retain(|p| p.file_name().and_then(|n| n.to_str()) != Some(name));
+        if files.len() == before {
+            return;
+        }
+        let sizes = match side {
+            FileSide::Input => &mut self.input_file_sizes,
+            FileSide::Output => &mut self.output_file_sizes,
+        };
+        let removed = sizes.remove(name).unwrap_or(0);
+        let total = match side {
+            FileSide::Input => &mut self.input_listed_bytes,
+            FileSide::Output => &mut self.output_listed_bytes,
+        };
+        *total = total.saturating_sub(removed);
+    }
+
     /// Drop one name from selection and re-list so the row vanishes this frame.
     /// Preview cache stays until the undo stack releases it (chips survive Del→restore).
     fn after_one_deleted(&mut self, side: FileSide, name: &str) {
@@ -5575,6 +5598,8 @@ impl GigaMuxApp {
         if self.selection_anchor.as_deref() == Some(name) {
             self.selection_anchor = self.selected.iter().next().cloned();
         }
+        // The virtualized list paints `input_files` / `output_files`; waiting for the async scan left deleted rows on screen until F5.
+        self.drop_listed_file(side, name);
         self.request_refresh_lists();
         if self.active.as_ref().is_some_and(|(s, n)| *s == side && n == name) {
             if let Some(n) = self
