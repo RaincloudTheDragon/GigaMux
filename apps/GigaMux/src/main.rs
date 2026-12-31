@@ -4909,6 +4909,30 @@ impl GigaMuxApp {
         self.scroll_sel_into_view = true;
     }
 
+    /// No selection: Home/End/PgUp/PgDn select the first file, preferring the pane under the pointer.
+    fn activate_first_list_item(&mut self, ctx: &egui::Context) {
+        if self.active.is_some() {
+            return;
+        }
+        let hovered = Self::dnd_pointer(ctx)
+            .or_else(|| ctx.pointer_latest_pos())
+            .and_then(|p| self.pane_at(p));
+        let side = match hovered {
+            Some(side) if !self.names_for(side).is_empty() => side,
+            Some(FileSide::Input) if !self.names_for(FileSide::Output).is_empty() => FileSide::Output,
+            Some(FileSide::Output) if !self.names_for(FileSide::Input).is_empty() => FileSide::Input,
+            Some(_) => return,
+            None if !self.names_for(FileSide::Input).is_empty() => FileSide::Input,
+            None if !self.names_for(FileSide::Output).is_empty() => FileSide::Output,
+            None => return,
+        };
+        let Some(name) = self.names_for(side).into_iter().next() else {
+            return;
+        };
+        self.select_file(side, name);
+        self.scroll_sel_into_view = true;
+    }
+
     /// Jump selection to the first (`to_start`) or last file on the active side.
     fn navigate_list_edge(&mut self, to_start: bool) {
         let Some((side, _)) = self.active else {
@@ -6046,14 +6070,19 @@ impl GigaMuxApp {
             }
         }
         // List nav: ↑/↓ step; Ctrl+↑/↓ + Home/End jump edges; Shift+Home/End/PgUp/PgDn range-select.
+        // With nothing selected, Home/End/PgUp/PgDn select the first file (Explorer-style focus).
         if home {
-            if shift {
+            if self.active.is_none() {
+                self.activate_first_list_item(ctx);
+            } else if shift {
                 self.navigate_list_edge_extend(true);
             } else {
                 self.navigate_list_edge(true);
             }
         } else if end {
-            if shift {
+            if self.active.is_none() {
+                self.activate_first_list_item(ctx);
+            } else if shift {
                 self.navigate_list_edge_extend(false);
             } else {
                 self.navigate_list_edge(false);
@@ -6063,18 +6092,26 @@ impl GigaMuxApp {
         } else if ctrl && arrow_down {
             self.navigate_list_edge(false);
         } else if page_up {
-            let page = self.folder_page_rows.max(1) as isize;
-            if shift {
-                self.navigate_list_extend(-page);
+            if self.active.is_none() {
+                self.activate_first_list_item(ctx);
             } else {
-                self.navigate_list(-page);
+                let page = self.folder_page_rows.max(1) as isize;
+                if shift {
+                    self.navigate_list_extend(-page);
+                } else {
+                    self.navigate_list(-page);
+                }
             }
         } else if page_down {
-            let page = self.folder_page_rows.max(1) as isize;
-            if shift {
-                self.navigate_list_extend(page);
+            if self.active.is_none() {
+                self.activate_first_list_item(ctx);
             } else {
-                self.navigate_list(page);
+                let page = self.folder_page_rows.max(1) as isize;
+                if shift {
+                    self.navigate_list_extend(page);
+                } else {
+                    self.navigate_list(page);
+                }
             }
         } else if arrow_up {
             // Test mode + Output: Shift+↑/↓ cycles active test siblings; else normal step.
