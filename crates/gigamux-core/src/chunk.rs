@@ -82,9 +82,19 @@ pub fn hybrid_plane_mate(path: &Path) -> Option<PathBuf> {
             return None;
         }
         let mate = if stem.to_ascii_lowercase().ends_with(".color") {
-            dir.join(chunk_output_name(chunk_deliver_stem(&stem), idx, count, "ivf"))
+            dir.join(chunk_output_name(
+                chunk_deliver_stem(&stem),
+                idx,
+                count,
+                "ivf",
+            ))
         } else {
-            dir.join(chunk_output_name(&format!("{stem}.color"), idx, count, "ivf"))
+            dir.join(chunk_output_name(
+                &format!("{stem}.color"),
+                idx,
+                count,
+                "ivf",
+            ))
         };
         return mate.is_file().then_some(mate);
     }
@@ -127,7 +137,9 @@ pub fn chunk_frame_range(total_frames: u64, index: u32, count: u32) -> Result<(u
         return Err("total_frames must be >= 1".into());
     }
     if index >= count {
-        return Err(format!("chunk index {index} out of range for count {count}"));
+        return Err(format!(
+            "chunk index {index} out of range for count {count}"
+        ));
     }
     if count == 1 {
         return Ok((0, total_frames));
@@ -147,7 +159,9 @@ pub fn chunk_time_range(duration: f64, index: u32, count: u32) -> Result<(f64, f
         return Err("chunk count must be >= 1".into());
     }
     if index >= count {
-        return Err(format!("chunk index {index} out of range for count {count}"));
+        return Err(format!(
+            "chunk index {index} out of range for count {count}"
+        ));
     }
     if count == 1 {
         return Ok((0.0, duration));

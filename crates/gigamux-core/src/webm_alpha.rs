@@ -58,9 +58,7 @@ pub fn read_ivf(path: &Path) -> Result<(IvfHeader, Vec<IvfFrame>), String> {
             Err(e) => return Err(format!("read IVF frame header {}: {e}", path.display())),
         }
         let size = u32::from_le_bytes([fh[0], fh[1], fh[2], fh[3]]) as usize;
-        let pts = u64::from_le_bytes([
-            fh[4], fh[5], fh[6], fh[7], fh[8], fh[9], fh[10], fh[11],
-        ]);
+        let pts = u64::from_le_bytes([fh[4], fh[5], fh[6], fh[7], fh[8], fh[9], fh[10], fh[11]]);
         let mut data = vec![0u8; size];
         f.read_exact(&mut data)
             .map_err(|e| format!("read IVF frame data {}: {e}", path.display()))?;
@@ -101,7 +99,8 @@ pub fn mux_vp9_alpha_webm(
     let tb_num = color_hdr.timebase_num as u64;
     let tb_den = color_hdr.timebase_den as u64;
 
-    let mut out = File::create(out_webm).map_err(|e| format!("create {}: {e}", out_webm.display()))?;
+    let mut out =
+        File::create(out_webm).map_err(|e| format!("create {}: {e}", out_webm.display()))?;
     write_webm_vp9_alpha(
         &mut out,
         color_hdr.width,
@@ -353,14 +352,7 @@ fn write_webm_vp9_alpha(
                     if is_key {
                         cue_entries.push((abs, cluster_pos));
                     }
-                    write_block_group(
-                        w,
-                        1,
-                        rel,
-                        is_key,
-                        &color[idx].data,
-                        &alpha[idx].data,
-                    )?;
+                    write_block_group(w, 1, rel, is_key, &color[idx].data, &alpha[idx].data)?;
                 }
                 Ok(())
             })?;

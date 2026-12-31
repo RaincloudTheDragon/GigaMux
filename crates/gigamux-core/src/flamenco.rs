@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::prefs::EncodeSlot;
-use crate::targets::{AlphaVideo, OutContainer, OpaqueVideo, OutputTargets};
+use crate::targets::{AlphaVideo, OpaqueVideo, OutContainer, OutputTargets};
 
 /// Bundled job compiler (deploy into Manager `scripts/`).
 pub const GIGAMUX_JS: &str = include_str!("../../../flamenco/GigaMux.js");
@@ -22,18 +22,30 @@ const SSDP_ADDR: &str = "239.255.255.250:1900";
 
 /// Capability task types for worker `flamenco-worker.yaml` (not Manager tags).
 pub const CAPABILITY_TASK_TYPES: &[(&str, &str)] = &[
-    ("misc", "Probe Farm pin jobs (always include until Manager can push task_types)"),
-    ("nvenc", "NVENC-capable ffmpeg (opaque hardware encode; any generation)"),
+    (
+        "misc",
+        "Probe Farm pin jobs (always include until Manager can push task_types)",
+    ),
+    (
+        "nvenc",
+        "NVENC-capable ffmpeg (opaque hardware encode; any generation)",
+    ),
     ("qsv", "QSV-capable ffmpeg (VP9 QSV opaque / hybrid color)"),
     ("vmaf", "ffmpeg build with libvmaf"),
-    ("cpu", "Software / libvpx alpha chunks, mux/remux, final-check"),
+    (
+        "cpu",
+        "Software / libvpx alpha chunks, mux/remux, final-check",
+    ),
 ];
 
 /// Description for a probe-gated `nvenc-{gen}` task type.
 pub fn nvenc_gen_tag_description(slug: &str) -> String {
     use crate::gpu::NvencGeneration;
     match NvencGeneration::from_farm_tag_slug(slug) {
-        Some(g) => format!("{} — pin opaque NVENC encodes to this generation", g.label()),
+        Some(g) => format!(
+            "{} — pin opaque NVENC encodes to this generation",
+            g.label()
+        ),
         None => format!("NVENC generation pool ({slug})"),
     }
 }
@@ -54,10 +66,7 @@ pub fn farm_task_type_for_slot(
             return "nvenc".into();
         }
         return match slot.nvenc_gen {
-            Some(g) => g
-                .farm_tag_slug()
-                .unwrap_or("nvenc")
-                .to_string(),
+            Some(g) => g.farm_tag_slug().unwrap_or("nvenc").to_string(),
             None => "nvenc".into(),
         };
     }
@@ -112,11 +121,7 @@ pub struct SubmittedJob {
 impl SubmittedJob {
     /// Match Blender add-on “Submit as Paused” (`initial_status: paused`).
     pub fn set_submit_paused(&mut self, paused: bool) {
-        self.initial_status = if paused {
-            Some("paused".into())
-        } else {
-            None
-        };
+        self.initial_status = if paused { Some("paused".into()) } else { None };
     }
 
     /// Clamp to Manager-accepted 0..=100 (same as Blender `flamenco_job_priority`).
@@ -310,7 +315,10 @@ impl Default for FlamencoIntegrity {
     }
 }
 
-fn rewrite_integrity_paths(mut integ: FlamencoIntegrity, tw: Option<FlamencoTwoway<'_>>) -> FlamencoIntegrity {
+fn rewrite_integrity_paths(
+    mut integ: FlamencoIntegrity,
+    tw: Option<FlamencoTwoway<'_>>,
+) -> FlamencoIntegrity {
     // Absolute check_exe (Manager tools/ on shared storage) must brace like argv paths.
     integ.check_exe = rewrite_path_arg(&integ.check_exe, tw);
     for c in &mut integ.chunk_checks {
@@ -464,7 +472,10 @@ pub fn rewrite_flamenco_twoway_path(arg: &str, tw: FlamencoTwoway<'_>) -> String
         return arg.to_string();
     }
     let (arg_cmp, pref_cmp) = if cfg!(windows) {
-        (norm_arg.to_ascii_lowercase(), norm_prefix.to_ascii_lowercase())
+        (
+            norm_arg.to_ascii_lowercase(),
+            norm_prefix.to_ascii_lowercase(),
+        )
     } else {
         (norm_arg.clone(), norm_prefix.to_string())
     };
@@ -572,7 +583,9 @@ pub fn make_gigamux_chunked_job(
         return Err("chunked job requires mux_argv and mux_remux_argv".into());
     }
     if out_expect_dur_s <= 0.0 {
-        return Err(format!("out_expect_dur_s must be > 0 (got {out_expect_dur_s})"));
+        return Err(format!(
+            "out_expect_dur_s must be > 0 (got {out_expect_dur_s})"
+        ));
     }
     let exe = flamenco_exe(ffmpeg_exe);
     let enc_type = encode_task_type.trim();
@@ -596,7 +609,10 @@ pub fn make_gigamux_chunked_job(
                 return Err("prep argv is empty".into());
             }
             if p.expect_dur <= 0.0 {
-                return Err(format!("prep expect_dur must be > 0 (got {})", p.expect_dur));
+                return Err(format!(
+                    "prep expect_dur must be > 0 (got {})",
+                    p.expect_dur
+                ));
             }
             let argv = rewrite_argv_twoway(&p.argv, twoway);
             let path = match twoway {
@@ -609,8 +625,8 @@ pub fn make_gigamux_chunked_job(
                 path,
                 expect_dur: p.expect_dur,
             };
-            let check_json = serde_json::to_string(&check)
-                .map_err(|e| format!("serialize prep_check: {e}"))?;
+            let check_json =
+                serde_json::to_string(&check).map_err(|e| format!("serialize prep_check: {e}"))?;
             (argv_json, check_json)
         }
         None => (String::new(), String::new()),
@@ -814,11 +830,7 @@ pub fn make_gigamux_vmaf_job(
         serde_json::to_string(&rewritten).map_err(|e| format!("serialize vmaf_pairs: {e}"))?;
     let check = {
         let t = check_exe.trim();
-        let raw = if t.is_empty() {
-            DEFAULT_CHECK_EXE
-        } else {
-            t
-        };
+        let raw = if t.is_empty() { DEFAULT_CHECK_EXE } else { t };
         rewrite_path_arg(raw, twoway)
     };
     let settings = json!({
@@ -1006,10 +1018,7 @@ pub struct FlamencoTaskSummary {
 
 /// True when the job will not run again without a new submit (keep polling `paused` jobs).
 pub fn flamenco_job_terminal(status: &str) -> bool {
-    matches!(
-        status,
-        "completed" | "canceled" | "cancelled" | "failed"
-    )
+    matches!(status, "completed" | "canceled" | "cancelled" | "failed")
 }
 
 /// `GET /api/v3/jobs/{id}` → id / name / status.
@@ -1140,7 +1149,8 @@ pub fn fetch_task_log(manager_url: &str, task_id: &str) -> Result<String, String
         let snippet: String = text.chars().take(200).collect();
         return Err(format!("Flamenco log info HTTP {status}: {snippet}"));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("Flamenco log info JSON: {e}"))?;
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| format!("Flamenco log info JSON: {e}"))?;
     let rel = v
         .get("url")
         .and_then(|x| x.as_str())
@@ -1217,7 +1227,9 @@ pub fn discover_manager_locations(timeout: Duration) -> Result<Vec<String>, Stri
 pub fn discover_manager(timeout: Duration) -> Result<String, String> {
     let locations = discover_manager_locations(timeout)?;
     if locations.is_empty() {
-        return Err("no Flamenco Manager found via UPnP/SSDP (is autodiscoverable enabled?)".into());
+        return Err(
+            "no Flamenco Manager found via UPnP/SSDP (is autodiscoverable enabled?)".into(),
+        );
     }
     let mut tried = Vec::new();
     for loc in &locations {
@@ -1369,8 +1381,7 @@ pub fn deploy_gigamux_manager(manager_dir: &Path) -> Result<DeployReport, String
     let scripts_js = deploy_gigamux_js(&scripts)?;
     let tools_win = tools.join("gigamux-check.exe");
     let tools_linux = tools.join("gigamux-check");
-    fs::copy(&win_src, &tools_win)
-        .map_err(|e| format!("copy {}: {e}", tools_win.display()))?;
+    fs::copy(&win_src, &tools_win).map_err(|e| format!("copy {}: {e}", tools_win.display()))?;
     fs::copy(&linux_src, &tools_linux)
         .map_err(|e| format!("copy {}: {e}", tools_linux.display()))?;
     // Windows→SMB copies usually drop the Unix execute bit; set it when the OS supports it.
@@ -1444,7 +1455,11 @@ pub fn fetch_worker_tags(manager_url: &str) -> Result<Vec<(String, String)>, Str
         .unwrap_or_default();
     let mut out = Vec::new();
     for t in arr {
-        let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = t
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let name = t
             .get("name")
             .and_then(|x| x.as_str())
@@ -1509,7 +1524,11 @@ pub fn fetch_workers(manager_url: &str) -> Result<Vec<FlamencoWorkerSummary>, St
         .unwrap_or_default();
     let mut out = Vec::new();
     for w in arr {
-        let id = w.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = w
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let name = w
             .get("name")
             .and_then(|x| x.as_str())
@@ -1706,8 +1725,11 @@ impl FarmProbeInventory {
         } else {
             self.reports.push(report);
         }
-        self.reports
-            .sort_by(|a, b| a.host.to_ascii_lowercase().cmp(&b.host.to_ascii_lowercase()));
+        self.reports.sort_by(|a, b| {
+            a.host
+                .to_ascii_lowercase()
+                .cmp(&b.host.to_ascii_lowercase())
+        });
         self.recompute_aggregates();
     }
 
@@ -1844,7 +1866,8 @@ pub fn write_farm_probe_report(out_dir: &Path) -> Result<PathBuf, String> {
         })
         .collect();
     let path = out_dir.join(format!("{safe_host}.json"));
-    let text = serde_json::to_string_pretty(&report).map_err(|e| format!("farm-probe json: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(&report).map_err(|e| format!("farm-probe json: {e}"))?;
     fs::write(&path, text).map_err(|e| format!("farm-probe write {}: {e}", path.display()))?;
     // Also print a parseable line for task logs.
     println!(
@@ -1990,10 +2013,7 @@ pub fn recommend_task_types_from_reports(
             out.unmatched.push(host_report.host.clone());
             continue;
         }
-        let Some(worker) = workers
-            .iter()
-            .find(|w| w.name.eq_ignore_ascii_case(host))
-        else {
+        let Some(worker) = workers.iter().find(|w| w.name.eq_ignore_ascii_case(host)) else {
             out.unmatched.push(host.to_string());
             continue;
         };
@@ -2002,8 +2022,11 @@ pub fn recommend_task_types_from_reports(
             task_types: recommended_task_types(host_report),
         });
     }
-    out.recommendations
-        .sort_by(|a, b| a.worker_name.to_ascii_lowercase().cmp(&b.worker_name.to_ascii_lowercase()));
+    out.recommendations.sort_by(|a, b| {
+        a.worker_name
+            .to_ascii_lowercase()
+            .cmp(&b.worker_name.to_ascii_lowercase())
+    });
     Ok(out)
 }
 
@@ -2227,7 +2250,10 @@ mod tests {
             infer_twoway_local_prefix(Path::new(r"Z:\GigaMux\input")),
             Some(r"Z:\".into())
         );
-        assert_eq!(infer_twoway_local_prefix(Path::new("/mnt/shared/media")), None);
+        assert_eq!(
+            infer_twoway_local_prefix(Path::new("/mnt/shared/media")),
+            None
+        );
     }
 
     #[test]
@@ -2454,10 +2480,8 @@ mod tests {
 
     #[test]
     fn farm_probe_cleanup_removes_out_dir() {
-        let root = std::env::temp_dir().join(format!(
-            "gigamux_probe_cleanup_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("gigamux_probe_cleanup_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let probe = farm_probe_out_dir(&root);

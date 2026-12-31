@@ -288,7 +288,12 @@ impl NvencDevice {
     /// Metadata token: `NVENC7_Ampere_GPU0_RTX_3060`.
     pub fn meta_hw_tag(&self) -> String {
         let name = sanitize_meta_token(&short_gpu_name(&self.name));
-        format!("{}_GPU{}_{}", self.generation.meta_token(), self.index, name)
+        format!(
+            "{}_GPU{}_{}",
+            self.generation.meta_token(),
+            self.index,
+            name
+        )
     }
 }
 
@@ -596,13 +601,13 @@ fn probe_qsv_adapter_name() -> Option<String> {
 
 fn parse_gpu_list(stderr: &str) -> Result<Vec<NvencDevice>, String> {
     // e.g. [h264_nvenc @ ...] [ GPU #0 - < NVIDIA GeForce RTX 3060 > has Compute SM 8.6 ]
-    let re = Regex::new(
-        r"GPU #(\d+)\s*-\s*<\s*([^>]+?)\s*>(?:\s*has Compute SM\s+(\d+)\.(\d+))?",
-    )
-    .map_err(|e| format!("gpu list regex: {e}"))?;
+    let re = Regex::new(r"GPU #(\d+)\s*-\s*<\s*([^>]+?)\s*>(?:\s*has Compute SM\s+(\d+)\.(\d+))?")
+        .map_err(|e| format!("gpu list regex: {e}"))?;
     let mut devices = Vec::new();
     for cap in re.captures_iter(stderr) {
-        let index: u32 = cap[1].parse().map_err(|e| format!("gpu index parse: {e}"))?;
+        let index: u32 = cap[1]
+            .parse()
+            .map_err(|e| format!("gpu index parse: {e}"))?;
         let name = cap[2].trim().to_string();
         let sm_major: u32 = cap
             .get(3)

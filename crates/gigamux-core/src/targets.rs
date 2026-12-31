@@ -293,10 +293,7 @@ pub fn software_pix_fmt(src_pix: &str) -> &'static str {
 fn pix_chroma_depth(pix: &str) -> (u16, u8) {
     let p = pix.trim().to_ascii_lowercase();
     // nv12/nv16/etc. are 8-bit; naive "12"/"16" substring matches would mis-tag them as 10-bit.
-    let depth = if matches!(
-        p.as_str(),
-        "nv12" | "nv21" | "nv16" | "nv24" | "nv42"
-    ) {
+    let depth = if matches!(p.as_str(), "nv12" | "nv21" | "nv16" | "nv24" | "nv42") {
         8
     } else if p.contains("10")
         || p.contains("12")
@@ -585,9 +582,17 @@ impl OutputTargets {
 
     pub fn kind_label(self, has_alpha: bool) -> String {
         if has_alpha {
-            format!("{}+α {}", self.alpha_video.label(), self.alpha_container.label())
+            format!(
+                "{}+α {}",
+                self.alpha_video.label(),
+                self.alpha_container.label()
+            )
         } else {
-            format!("{} {}", self.opaque_video.label(), self.opaque_container.label())
+            format!(
+                "{} {}",
+                self.opaque_video.label(),
+                self.opaque_container.label()
+            )
         }
     }
 }

@@ -503,7 +503,8 @@ pub fn dir_ok(path: &Path) -> bool {
 
 /// Export prefs as a portable profile JSON.
 pub fn export_profile(prefs: &Prefs, path: &Path) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(prefs).map_err(|e| format!("serialize profile: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(prefs).map_err(|e| format!("serialize profile: {e}"))?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create profile dir: {e}"))?;
     }
@@ -550,7 +551,10 @@ mod tests {
             ceiling_mode: CeilingMode::Peak,
             ..Prefs::default()
         };
-        apply_legacy_ceiling_mode(&mut kept, r#"{"ceiling_mode":"peak","use_peak_bitrate":true}"#);
+        apply_legacy_ceiling_mode(
+            &mut kept,
+            r#"{"ceiling_mode":"peak","use_peak_bitrate":true}"#,
+        );
         assert_eq!(kept.ceiling_mode, CeilingMode::Peak);
     }
 }
@@ -605,9 +609,12 @@ pub fn rewrite_session_log(lines: &[String]) -> Result<(), String> {
 /// Delete `session.log` if present (also clears a leftover `config/session.log`).
 pub fn clear_session_log() -> Result<(), String> {
     let _ = ensure_logs_dir();
-    for path in [session_log_path(), prefs_dir().map(|d| d.join("session.log"))]
-        .into_iter()
-        .flatten()
+    for path in [
+        session_log_path(),
+        prefs_dir().map(|d| d.join("session.log")),
+    ]
+    .into_iter()
+    .flatten()
     {
         match fs::remove_file(&path) {
             Ok(()) => {}

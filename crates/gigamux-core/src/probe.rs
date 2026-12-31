@@ -31,23 +31,8 @@ use crate::chunk::{
 const DEFAULT_BITRATE_K: u32 = 20_000;
 // Explicit alpha pix_fmts; yuva*/gbra* families are also matched by prefix in video_has_alpha.
 const ALPHA_PIX_FMTS: &[&str] = &[
-    "yuva420p",
-    "yuva422p",
-    "yuva444p",
-    "gbrap",
-    "rgba",
-    "bgra",
-    "argb",
-    "abgr",
-    "rgba64le",
-    "rgba64be",
-    "bgra64le",
-    "bgra64be",
-    "ya8",
-    "ya16le",
-    "ya16be",
-    "ayuv64le",
-    "ayuv64be",
+    "yuva420p", "yuva422p", "yuva444p", "gbrap", "rgba", "bgra", "argb", "abgr", "rgba64le",
+    "rgba64be", "bgra64le", "bgra64be", "ya8", "ya16le", "ya16be", "ayuv64le", "ayuv64be",
 ];
 
 /// Run ffprobe JSON for format + streams + chapters.
@@ -295,7 +280,11 @@ pub fn rate_mode_heat(tag: &str) -> f32 {
 pub fn pix_fmt_heat(chip_or_pix: &str) -> f32 {
     let t = chip_or_pix.trim().to_ascii_lowercase();
     // Match chip tags first, then raw pix_fmt. 10-bit sits slightly warmer than 8-bit at the same chroma.
-    if t.starts_with("4:2:0") || matches!(t.as_str(), "yuv420p" | "yuvj420p" | "nv12" | "nv21" | "yuva420p")
+    if t.starts_with("4:2:0")
+        || matches!(
+            t.as_str(),
+            "yuv420p" | "yuvj420p" | "nv12" | "nv21" | "yuva420p"
+        )
     {
         if t.contains("10") || t.contains("p10") || t.starts_with("p010") {
             0.28
@@ -312,7 +301,10 @@ pub fn pix_fmt_heat(chip_or_pix: &str) -> f32 {
             0.52
         }
     } else if t.starts_with("4:4:4")
-        || matches!(t.as_str(), "yuv444p" | "yuvj444p" | "gbrp" | "yuva444p" | "gbrap")
+        || matches!(
+            t.as_str(),
+            "yuv444p" | "yuvj444p" | "gbrp" | "yuva444p" | "gbrap"
+        )
         || t.contains("444p10")
     {
         if t.contains("10") || t.contains("p10") || t.contains("16") {
@@ -363,7 +355,10 @@ impl VideoColorMeta {
     /// True when source is tagged full range (`pc` / `jpeg`).
     pub fn is_full_range(&self) -> bool {
         matches!(
-            self.range.as_deref().map(str::to_ascii_lowercase).as_deref(),
+            self.range
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("pc" | "jpeg")
         )
     }
@@ -470,7 +465,11 @@ fn peak_bps_in_region(path: &Path, stream_spec: &str, start_s: f64, region_s: f6
     .ok()?;
     let mut buckets: HashMap<i64, u64> = HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let parts: Vec<&str> = line.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let parts: Vec<&str> = line
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
         if parts.len() < 2 {
             continue;
         }
@@ -558,7 +557,11 @@ fn container_label(path: &Path, format_name: Option<&str>) -> String {
     let Some(raw) = format_name.filter(|s| !s.is_empty()) else {
         return "?".into();
     };
-    let parts: Vec<&str> = raw.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     // Prefer familiar names over the QuickTime alias that leads the ISOBMFF list.
     for prefer in ["mp4", "webm", "mkv", "mov", "m4a", "m4v"] {
         if parts.iter().any(|p| p.eq_ignore_ascii_case(prefer)) {
@@ -653,7 +656,10 @@ fn parse_rate(raw: &str) -> Option<f64> {
 }
 
 fn stream_rate(stream: &Value, key: &str) -> Option<f64> {
-    stream.get(key).and_then(|v| v.as_str()).and_then(parse_rate)
+    stream
+        .get(key)
+        .and_then(|v| v.as_str())
+        .and_then(parse_rate)
 }
 
 fn display_codec_name(raw: &str) -> String {
@@ -725,9 +731,15 @@ pub fn format_bytes(bytes: u64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizeDelta {
     /// Output smaller; `pct` is reduction; `bytes` is absolute savings.
-    Smaller { pct: u32, bytes: u64 },
+    Smaller {
+        pct: u32,
+        bytes: u64,
+    },
     /// Output larger; `pct` is growth; `bytes` is absolute increase.
-    Larger { pct: u32, bytes: u64 },
+    Larger {
+        pct: u32,
+        bytes: u64,
+    },
     Same,
 }
 
@@ -806,8 +818,14 @@ pub fn media_summary_fast(path: &Path) -> Result<MediaSummary, String> {
 
     let video = first_video_stream(&info);
     let audio = first_audio_stream(&info);
-    let width = video.and_then(|v| v.get("width")).and_then(json_u32).unwrap_or(0);
-    let height = video.and_then(|v| v.get("height")).and_then(json_u32).unwrap_or(0);
+    let width = video
+        .and_then(|v| v.get("width"))
+        .and_then(json_u32)
+        .unwrap_or(0);
+    let height = video
+        .and_then(|v| v.get("height"))
+        .and_then(json_u32)
+        .unwrap_or(0);
     let (fps, timing) = frame_timing(
         video.and_then(|v| stream_rate(v, "r_frame_rate")),
         video.and_then(|v| stream_rate(v, "avg_frame_rate")),
@@ -1043,7 +1061,9 @@ fn thumb_needs_libvpx_for_alpha(path: &Path) -> bool {
 }
 
 fn thumb_has_transparency(t: &RgbaThumb) -> bool {
-    t.rgba.chunks(4).any(|px| px.get(3).copied().unwrap_or(255) < 255)
+    t.rgba
+        .chunks(4)
+        .any(|px| px.get(3).copied().unwrap_or(255) < 255)
 }
 
 fn thumbnail_vp9_alpha_webm(path: &Path, seek: f64) -> Result<RgbaThumb, String> {
@@ -1087,7 +1107,9 @@ fn thumbnail_single(
     ss_after_input: bool,
     vf_override: Option<&str>,
 ) -> Result<RgbaThumb, String> {
-    let vf_owned = vf_override.map(|s| s.to_string()).unwrap_or_else(thumb_vf_letterbox);
+    let vf_owned = vf_override
+        .map(|s| s.to_string())
+        .unwrap_or_else(thumb_vf_letterbox);
     let path_s = path.to_str().ok_or("non-utf8 path")?;
     let seek_s = format!("{seek:.3}");
     let mut args: Vec<&str> = vec![
@@ -1234,16 +1256,14 @@ fn thumbnail_hybrid_planes(color: &Path, alpha: &Path, seek: f64) -> Result<Rgba
 }
 
 fn run_ffmpeg_rgba_stdout(args: &[&str]) -> Result<RgbaThumb, String> {
-    let out =
-        crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
-            .map_err(|e| format!("ffmpeg thumb: {e}"))?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
+        .map_err(|e| format!("ffmpeg thumb: {e}"))?;
     parse_ffmpeg_rgba_stdout(out)
 }
 
 fn run_ffmpeg_rgba_stdout_owned(args: &[String]) -> Result<RgbaThumb, String> {
-    let out =
-        crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
-            .map_err(|e| format!("ffmpeg thumb: {e}"))?;
+    let out = crate::ffmpeg_active::command_output(Command::new("ffmpeg").args(args))
+        .map_err(|e| format!("ffmpeg thumb: {e}"))?;
     parse_ffmpeg_rgba_stdout(out)
 }
 
@@ -1272,7 +1292,11 @@ fn parse_ffmpeg_rgba_stdout(out: std::process::Output) -> Result<RgbaThumb, Stri
 fn format_duration_s(info: &Value) -> f64 {
     info.get("format")
         .and_then(|fmt| fmt.get("duration"))
-        .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| v.as_f64())
+        })
         .unwrap_or(0.0)
 }
 

@@ -52,7 +52,10 @@ fn windows_real_tool(program: &std::ffi::OsStr) -> std::ffi::OsString {
         candidates.extend(names);
     } else if let Some(path) = std::env::var_os("PATH") {
         // Same search order as CreateProcess: application directory, then PATH.
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf))
+        {
             candidates.extend(names.iter().map(|n| dir.join(n)));
         }
         for dir in std::env::split_paths(&path) {
@@ -62,7 +65,9 @@ fn windows_real_tool(program: &std::ffi::OsStr) -> std::ffi::OsString {
     let Some(found) = candidates.into_iter().find(|c| c.is_file()) else {
         return program.to_os_string();
     };
-    shim_target(&found).map(Into::into).unwrap_or_else(|| program.to_os_string())
+    shim_target(&found)
+        .map(Into::into)
+        .unwrap_or_else(|| program.to_os_string())
 }
 
 /// Real binary behind a ShimGen launcher. Shims are small .NET exes containing the target path as UTF-16 (`..\lib\<pkg>\tools\...`, relative to the shim directory); a native ffmpeg build never contains that string.
@@ -91,7 +96,10 @@ fn shim_target(exe: &Path) -> Option<PathBuf> {
         let Some(at) = text.find("..\\lib\\") else {
             continue;
         };
-        let rel: String = text[at..].chars().take_while(|c| *c >= ' ' && *c != '\u{FFFD}').collect();
+        let rel: String = text[at..]
+            .chars()
+            .take_while(|c| *c >= ' ' && *c != '\u{FFFD}')
+            .collect();
         if !rel.to_ascii_lowercase().ends_with(".exe") {
             continue;
         }

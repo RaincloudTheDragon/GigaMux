@@ -68,15 +68,23 @@ pub enum VmafEvent {
         duration_s: f64,
     },
     /// Live ffmpeg out-time for the current pair (seconds).
-    FileProgress { out_time_s: f64 },
+    FileProgress {
+        out_time_s: f64,
+    },
     /// `name` = input basename; `output` = scored encode basename (`testN_*` in test mode).
     FileDone {
         name: String,
         output: String,
         score: f64,
     },
-    FileFailed { name: String, error: String },
-    Finished { ok: usize, failed: usize },
+    FileFailed {
+        name: String,
+        error: String,
+    },
+    Finished {
+        ok: usize,
+        failed: usize,
+    },
 }
 
 /// True when this ffmpeg build exposes the `libvmaf` filter.
@@ -208,9 +216,7 @@ pub fn parse_vmaf_part_sidecar_name(path: &Path) -> Option<(u32, u32)> {
     let name = path.file_name()?.to_str()?;
     // Stem may be `clip.mp4.vmaf.p000of004` — match trailing `.vmaf.pIIIofNNN.json`.
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"\.vmaf\.p(\d+)of(\d+)\.json$").expect("vmaf part re")
-    });
+    let re = RE.get_or_init(|| Regex::new(r"\.vmaf\.p(\d+)of(\d+)\.json$").expect("vmaf part re"));
     let caps = re.captures(name)?;
     let part: u32 = caps.get(1)?.as_str().parse().ok()?;
     let parts: u32 = caps.get(2)?.as_str().parse().ok()?;
@@ -275,9 +281,8 @@ fn deliver_path_for_vmaf_sidecar(sidecar: &Path) -> Option<PathBuf> {
     }
     // `{deliver}.vmaf.p000of004.json` → deliver
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^(.+)\.vmaf\.p\d+of\d+\.json$").expect("vmaf part strip re")
-    });
+    let re = RE
+        .get_or_init(|| Regex::new(r"^(.+)\.vmaf\.p\d+of\d+\.json$").expect("vmaf part strip re"));
     let caps = re.captures(name)?;
     Some(parent.join(caps.get(1)?.as_str()))
 }
@@ -305,10 +310,7 @@ pub fn purge_unused_vmaf_sidecars(output_dir: &Path) -> Result<usize, String> {
         match std::fs::remove_file(&path) {
             Ok(()) => removed += 1,
             Err(e) => {
-                eprintln!(
-                    "vmaf purge: could not remove {}: {e}",
-                    path.display()
-                );
+                eprintln!("vmaf purge: could not remove {}: {e}", path.display());
             }
         }
     }
@@ -414,10 +416,16 @@ pub fn ensure_vmaf(
         return Ok(sc.score);
     }
     if !reference.is_file() {
-        return Err(format!("ensure-vmaf: reference missing: {}", reference.display()));
+        return Err(format!(
+            "ensure-vmaf: reference missing: {}",
+            reference.display()
+        ));
     }
     if !distorted.is_file() {
-        return Err(format!("ensure-vmaf: distorted missing: {}", distorted.display()));
+        return Err(format!(
+            "ensure-vmaf: distorted missing: {}",
+            distorted.display()
+        ));
     }
     let exe = resolve_ffmpeg_for_vmaf(ffmpeg_exe)?;
     let score = run_vmaf_pair_exe(&exe, reference, distorted, None)?;
@@ -438,7 +446,11 @@ pub fn ensure_vmaf(
             output: out_name,
         },
     )?;
-    println!("ensure-vmaf: wrote {} (score {:.6})", sidecar.display(), score);
+    println!(
+        "ensure-vmaf: wrote {} (score {:.6})",
+        sidecar.display(),
+        score
+    );
     Ok(score)
 }
 
@@ -531,7 +543,10 @@ pub fn merge_vmaf_parts(final_sidecar: &Path, part_sidecars: &[PathBuf]) -> Resu
     let mut output = String::new();
     for path in part_sidecars {
         let sc = read_vmaf_part_sidecar(path).ok_or_else(|| {
-            format!("merge-vmaf: missing/invalid part sidecar: {}", path.display())
+            format!(
+                "merge-vmaf: missing/invalid part sidecar: {}",
+                path.display()
+            )
         })?;
         weighted += sc.score * sc.frames as f64;
         total_frames = total_frames.saturating_add(sc.frames);
@@ -620,7 +635,14 @@ fn mean_yavg_sample(ffmpeg_exe: &str, path: &Path, info: &Value, vf: &str) -> Re
             let rest = &line[i + 5..];
             let num: String = rest
                 .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == 'e' || *c == 'E' || *c == '+')
+                .take_while(|c| {
+                    c.is_ascii_digit()
+                        || *c == '.'
+                        || *c == '-'
+                        || *c == 'e'
+                        || *c == 'E'
+                        || *c == '+'
+                })
                 .collect();
             if let Ok(v) = num.parse::<f64>() {
                 vals.push(v);
@@ -801,14 +823,7 @@ fn run_vmaf_pair_exe(
         )
     };
     let args = build_vmaf_pair_exe_args(
-        reference,
-        distorted,
-        &ref_info,
-        &dist_info,
-        alpha,
-        ref_assoc,
-        dist_assoc,
-        both_trim,
+        reference, distorted, &ref_info, &dist_info, alpha, ref_assoc, dist_assoc, both_trim,
         &threads,
     );
     let out = Command::new(ffmpeg_exe)
@@ -845,7 +860,8 @@ fn run_vmaf_pair_exe(
 
 fn parse_vmaf_score(line: &str) -> Option<f64> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"VMAF score:\s*([0-9]+(?:\.[0-9]+)?)").expect("vmaf re"));
+    let re =
+        RE.get_or_init(|| Regex::new(r"VMAF score:\s*([0-9]+(?:\.[0-9]+)?)").expect("vmaf re"));
     re.captures(line)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse().ok())
@@ -897,7 +913,10 @@ fn probe_video_fps(info: &Value) -> Option<f64> {
     let dur = info
         .get("format")
         .and_then(|f| f.get("duration"))
-        .and_then(|d| d.as_f64().or_else(|| d.as_str().and_then(|s| s.parse().ok())))
+        .and_then(|d| {
+            d.as_f64()
+                .or_else(|| d.as_str().and_then(|s| s.parse().ok()))
+        })
         .filter(|&d| d > 0.0)?;
     Some(n / dur)
 }
@@ -1296,8 +1315,11 @@ fn resolve_pairs(
 
     // Leftover farm chunks: parse basename → matching input → same frame range as submit-time encode.
     let only_chunk = only_basename.filter(|o| is_chunk_filename(o));
-    let mut chunk_pairs: Vec<(String, u32, (String, String, PathBuf, PathBuf, f64, Option<VmafRefTrim>))> =
-        Vec::new();
+    let mut chunk_pairs: Vec<(
+        String,
+        u32,
+        (String, String, PathBuf, PathBuf, f64, Option<VmafRefTrim>),
+    )> = Vec::new();
     for out_name in &output_set {
         let Some((stem, index, count, _)) = parse_chunk_filename(out_name) else {
             continue;
@@ -1460,7 +1482,8 @@ pub fn run_vmaf(
     let mut report = VmafReport::default();
     let mut ok = 0usize;
     let mut failed = 0usize;
-    for (i, (in_name, out_name, in_path, out_path, duration_s, ref_trim)) in pairs.iter().enumerate()
+    for (i, (in_name, out_name, in_path, out_path, duration_s, ref_trim)) in
+        pairs.iter().enumerate()
     {
         if cancel.load(Ordering::Relaxed) {
             on_event(VmafEvent::Log("VMAF cancelled".into()));
@@ -1508,14 +1531,20 @@ pub fn run_vmaf(
             i + 1,
             total_files
         )));
-        match run_vmaf_pair(in_path, out_path, cancel, |log, out_t| {
-            if let Some(t) = out_t {
-                on_event(VmafEvent::FileProgress { out_time_s: t });
-            }
-            if let Some(line) = log {
-                on_event(VmafEvent::Log(line));
-            }
-        }, ref_trim.as_ref()) {
+        match run_vmaf_pair(
+            in_path,
+            out_path,
+            cancel,
+            |log, out_t| {
+                if let Some(t) = out_t {
+                    on_event(VmafEvent::FileProgress { out_time_s: t });
+                }
+                if let Some(line) = log {
+                    on_event(VmafEvent::Log(line));
+                }
+            },
+            ref_trim.as_ref(),
+        ) {
             Ok(score) => {
                 ok += 1;
                 // Persist so local + farm agree on "already scored".
@@ -1641,7 +1670,10 @@ mod tests {
             AlphaAssociation::Straight,
             AlphaAssociation::Straight,
         );
-        assert!(both_straight.contains("premultiply=inplace=1"), "{both_straight}");
+        assert!(
+            both_straight.contains("premultiply=inplace=1"),
+            "{both_straight}"
+        );
         let mixed = vmaf_filter_complex(
             "4",
             true,
@@ -1651,7 +1683,10 @@ mod tests {
             AlphaAssociation::Premultiplied,
         );
         // Ref (straight) premuls; dist (premul) only drops A.
-        assert!(mixed.starts_with("[0:v]format=yuva420p,premultiply=inplace=1"), "{mixed}");
+        assert!(
+            mixed.starts_with("[0:v]format=yuva420p,premultiply=inplace=1"),
+            "{mixed}"
+        );
         assert!(
             mixed.contains("[1:v]format=yuva420p,format=yuv420p,setpts=PTS-STARTPTS[dist]"),
             "{mixed}"
@@ -1710,6 +1745,9 @@ mod tests {
         assert!(!join.contains("trim=start_frame"), "{join}");
         let first_ss = args.iter().position(|a| a == "-ss").expect("ss");
         let first_i = args.iter().position(|a| a == "-i").expect("i");
-        assert!(first_i < first_ss, "accurate -ss must follow first -i: {args:?}");
+        assert!(
+            first_i < first_ss,
+            "accurate -ss must follow first -i: {args:?}"
+        );
     }
 }

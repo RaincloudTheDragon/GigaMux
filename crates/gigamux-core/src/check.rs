@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::chunk::{
-    choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames,
-    parse_chunk_filename,
+    choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames, fps_rates_agree,
+    parse_chunk_filename, parse_fps,
 };
 use crate::probe::{file_info, video_has_alpha};
 use crate::targets::{pair_stem, OutputTargets, TestBatch};
@@ -127,9 +127,15 @@ fn remove_chunk_stub(path: &Path, label: &str) -> Result<(), String> {
         return Ok(());
     }
     std::fs::remove_file(path).map_err(|e| {
-        format!("{label}: cannot remove stub {} ({n} bytes): {e}", path.display())
+        format!(
+            "{label}: cannot remove stub {} ({n} bytes): {e}",
+            path.display()
+        )
     })?;
-    eprintln!("{label}: removed stub before encode ({n} bytes) ({})", path.display());
+    eprintln!(
+        "{label}: removed stub before encode ({n} bytes) ({})",
+        path.display()
+    );
     Ok(())
 }
 
@@ -335,23 +341,25 @@ pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
             ));
         }
     }
-    // Frame-accurate guard: one-frame stale IVFs pass a 50ms duration slack but break concat/remux.
-    if let (Some(fps), Some(got_frames)) = (probe_video_fps(&info), stream_nb_frames(video)) {
-        if fps > 0.0 {
-            let expect_frames = (expect_dur_s * fps).round().max(1.0) as u64;
-            let delta = expect_frames.abs_diff(got_frames);
-            if delta > CHUNK_FRAME_SLACK {
-                // Shortfall after duration OK (or last-chunk duration shortfall above) → NAL/EOF tail.
-                if frame_shortfall_ok(got_frames, expect_frames) {
-                    eprintln!(
+    // Frame-accurate guard: one-frame stale IVFs pass a 50ms duration slack but break concat/remux. VFR timestamp duration already decided the chunk, and frame count is not a constant-fps length.
+    if !video_uses_timestamp_duration(&info) {
+        if let (Some(fps), Some(got_frames)) = (probe_video_fps(&info), stream_nb_frames(video)) {
+            if fps > 0.0 {
+                let expect_frames = (expect_dur_s * fps).round().max(1.0) as u64;
+                let delta = expect_frames.abs_diff(got_frames);
+                if delta > CHUNK_FRAME_SLACK {
+                    // Shortfall after duration OK (or last-chunk duration shortfall above) → NAL/EOF tail.
+                    if frame_shortfall_ok(got_frames, expect_frames) {
+                        eprintln!(
                         "check-chunk: frame shortfall ok (expect ~{expect_frames}, got {got_frames}; likely NAL/EOF tail) ({})",
                         path.display()
                     );
-                } else {
-                    return Err(format!(
+                    } else {
+                        return Err(format!(
                         "chunk frame count mismatch: expect ~{expect_frames} frames ({expect_dur_s:.3}s×{fps:.3}fps), got {got_frames} ({})",
                         path.display()
                     ));
+                    }
                 }
             }
         }
@@ -398,9 +406,7 @@ fn duration_shortfall_ok(measured: f64, expect_dur_s: f64, slack: f64) -> bool {
     if short <= 0.0 {
         return false;
     }
-    let max_tail = INPUT_TAIL_WINDOW_S
-        .min(expect_dur_s * 0.25)
-        .max(slack);
+    let max_tail = INPUT_TAIL_WINDOW_S.min(expect_dur_s * 0.25).max(slack);
     short <= max_tail
 }
 
@@ -430,9 +436,15 @@ pub fn check_output_pair(
             expect,
             got,
         }) => {
-            if let Some(w) =
-                format_input_tail_warning(input_path, &input_info, *short, *nal, *window, *expect, *got)
-            {
+            if let Some(w) = format_input_tail_warning(
+                input_path,
+                &input_info,
+                *short,
+                *nal,
+                *window,
+                *expect,
+                *got,
+            ) {
                 eprintln!("{w}");
             }
             Some(*short)
@@ -448,15 +460,8 @@ pub fn check_output_pair(
         }
         None => None,
     };
-    let input_eff =
-        effective_input_video_duration_from_shortfall(&input_info, trusted_short);
-    match check_pair_inner(
-        output_path,
-        &input_info,
-        &output_info,
-        targets,
-        input_eff,
-    ) {
+    let input_eff = effective_input_video_duration_from_shortfall(&input_info, trusted_short);
+    match check_pair_inner(output_path, &input_info, &output_info, targets, input_eff) {
         None => {
             if preserve_mtime {
                 match crate::probe::copy_mtime(input_path, output_path) {
@@ -558,7 +563,6 @@ fn list_named(dir: &Path, exts: &[&str]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-
 fn first_video(info: &Value) -> Option<&Value> {
     info.get("streams")?
         .as_array()?
@@ -567,7 +571,8 @@ fn first_video(info: &Value) -> Option<&Value> {
 }
 
 fn format_duration(info: &Value) -> Option<f64> {
-    info.pointer("/format/duration").and_then(parse_ffprobe_duration)
+    info.pointer("/format/duration")
+        .and_then(parse_ffprobe_duration)
 }
 
 /// Bare seconds or Matroska-style `HH:MM:SS.nnn` duration tags.
@@ -593,23 +598,66 @@ fn parse_ffprobe_duration(v: &Value) -> Option<f64> {
     Some(total).filter(|x| *x > 0.0)
 }
 
+/// Pair duration match stays at 0.1s; VFR uses this same band to decide that `nb_frames`/fps is not the timeline.
+const DURATION_MATCH_S: f64 = 0.1;
+
+/// Video stream `duration` or Matroska `DURATION` tag; ffprobe's timestamp span, not `nb_frames`/fps.
+fn video_timestamp_duration(v: &Value) -> Option<f64> {
+    if let Some(d) = v.get("duration").and_then(parse_ffprobe_duration) {
+        return Some(d);
+    }
+    v.pointer("/tags/DURATION")
+        .or_else(|| v.pointer("/tags/duration"))
+        .and_then(parse_ffprobe_duration)
+}
+
+/// True when rate tags disagree, or `nb_frames`/fps misses the stream timestamp duration by more than the pair tolerance.
+fn video_uses_timestamp_duration(info: &Value) -> bool {
+    let Some(v) = first_video(info) else {
+        return false;
+    };
+    let r = v
+        .get("r_frame_rate")
+        .and_then(|x| x.as_str())
+        .and_then(parse_fps);
+    let avg = v
+        .get("avg_frame_rate")
+        .and_then(|x| x.as_str())
+        .and_then(parse_fps);
+    if let (Some(rr), Some(aa)) = (r, avg) {
+        if !fps_rates_agree(rr, aa) {
+            return true;
+        }
+    }
+    // CFR-looking tags can still disagree with the timestamp span after a VFR→CFR encode.
+    match (
+        probe_video_fps(info),
+        stream_nb_frames(v),
+        video_timestamp_duration(v),
+    ) {
+        (Some(fps), Some(n), Some(ts)) if fps > 0.0 => {
+            (n as f64 / fps - ts).abs() > DURATION_MATCH_S
+        }
+        _ => false,
+    }
+}
+
 /// Video bitstream length for farm chunk expects (ignore longer audio on the container).
-/// Prefer `nb_frames`/fps when present — WebM format duration follows the longest stream.
+/// CFR prefers `nb_frames`/fps; WebM format duration follows the longest stream. VFR uses the stream timestamp duration, because frame count divided by a tagged rate is not the played length.
 fn video_stream_duration(info: &Value) -> Option<f64> {
     let v = first_video(info)?;
+    if video_uses_timestamp_duration(info) {
+        if let Some(d) = video_timestamp_duration(v) {
+            return Some(d);
+        }
+        return format_duration(info);
+    }
     if let (Some(fps), Some(n)) = (probe_video_fps(info), stream_nb_frames(v)) {
         if fps > 0.0 {
             return Some(n as f64 / fps);
         }
     }
-    if let Some(d) = v.get("duration").and_then(parse_ffprobe_duration) {
-        return Some(d);
-    }
-    if let Some(d) = v
-        .pointer("/tags/DURATION")
-        .or_else(|| v.pointer("/tags/duration"))
-        .and_then(parse_ffprobe_duration)
-    {
+    if let Some(d) = video_timestamp_duration(v) {
         return Some(d);
     }
     format_duration(info)
@@ -640,7 +688,8 @@ fn probe_nb_frames(info: &Value) -> Option<u64> {
 
 /// Expected chunk duration from source probe + `{index,count}` (same split as farm encode).
 pub fn chunk_expect_dur_s(info: &Value, index: u32, count: u32) -> Result<f64, String> {
-    let fps = probe_video_fps(info).ok_or_else(|| "cannot probe fps for chunk check".to_string())?;
+    let fps =
+        probe_video_fps(info).ok_or_else(|| "cannot probe fps for chunk check".to_string())?;
     let duration_s = video_stream_duration(info).unwrap_or(0.0);
     let total = estimate_total_frames(duration_s, fps, probe_nb_frames(info))
         .ok_or_else(|| "cannot estimate frames for chunk check".to_string())?;
@@ -720,7 +769,9 @@ fn probe_last_video_pts(
         args.extend(["-read_intervals", iv]);
     }
     args.extend(["-show_entries", "packet=pts_time", "-of", "csv=p=0"]);
-    match crate::ffmpeg_active::command_output(crate::ffmpeg_active::tool_command("ffprobe").args(&args)) {
+    match crate::ffmpeg_active::command_output(
+        crate::ffmpeg_active::tool_command("ffprobe").args(&args),
+    ) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
             // libaom choking on NVENC level indices floods stderr and stalls — treat as unreadable.
@@ -941,15 +992,8 @@ fn format_input_tail_warning(
         .or_else(|| format_duration(info))
         .unwrap_or(0.0);
     let fps = probe_video_fps(info).unwrap_or(0.0);
-    let short_s = if fps > 0.0 {
-        short as f64 / fps
-    } else {
-        0.0
-    };
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("input");
+    let short_s = if fps > 0.0 { short as f64 / fps } else { 0.0 };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("input");
     let nal_note = if nal > 0 {
         format!(", {nal} Invalid NAL/decode lines")
     } else {
@@ -1039,10 +1083,10 @@ fn check_pair_inner(
         }
     }
 
-    // Match declared tags (normal encodes), or a shorter deliver that matches a trusted decodable tail.
-    let match_declared = (declared_input - output_duration).abs() <= 0.1;
+    // Match declared tags (normal encodes), or a shorter deliver that matches a trusted decodable tail. VFR declared duration is the stream timestamp span.
+    let match_declared = (declared_input - output_duration).abs() <= DURATION_MATCH_S;
     let match_effective = effective_input < declared_input - 0.05
-        && (effective_input - output_duration).abs() <= 0.1;
+        && (effective_input - output_duration).abs() <= DURATION_MATCH_S;
     if !match_declared && !match_effective {
         return Some(format!(
             "Duration mismatch: Input={declared_input:.2}s, Output={output_duration:.2}s, Diff={:.2}s",
@@ -1056,10 +1100,22 @@ fn check_pair_inner(
         return Some("Missing video stream in input or output".into());
     };
 
-    let in_w = input_video.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-    let in_h = input_video.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-    let out_w = output_video.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-    let out_h = output_video.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+    let in_w = input_video
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let in_h = input_video
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let out_w = output_video
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let out_h = output_video
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     if in_w != out_w || in_h != out_h {
         return Some(format!(
             "Resolution mismatch: Input={in_w}x{in_h}, Output={out_w}x{out_h}"
@@ -1139,23 +1195,26 @@ fn check_pair_inner(
         ));
     }
 
-    if let (Some(in_n), Some(out_n)) = (
-        stream_nb_frames(input_video),
-        stream_nb_frames(output_video),
-    ) {
-        // Pass if output matches tagged input, or a shorter trusted effective frame count.
-        let diff_declared = in_n.abs_diff(out_n);
-        let eff_n = probe_video_fps(input_info).and_then(|fps| {
-            if fps <= 0.0 || effective_input >= declared_input - 0.05 {
-                return None;
-            }
-            Some((effective_input * fps).round().max(1.0) as u64)
-        });
-        let match_eff = eff_n.is_some_and(|n| n.abs_diff(out_n) <= NB_FRAMES_SLACK);
-        if diff_declared > NB_FRAMES_SLACK && !match_eff {
-            return Some(format!(
+    // CFR keeps the source frame count. VFR→CFR resample changes the count while timestamp duration can still match, so the duration gate above is the VFR authority.
+    if !video_uses_timestamp_duration(input_info) && !video_uses_timestamp_duration(output_info) {
+        if let (Some(in_n), Some(out_n)) = (
+            stream_nb_frames(input_video),
+            stream_nb_frames(output_video),
+        ) {
+            // Pass if output matches tagged input, or a shorter trusted effective frame count.
+            let diff_declared = in_n.abs_diff(out_n);
+            let eff_n = probe_video_fps(input_info).and_then(|fps| {
+                if fps <= 0.0 || effective_input >= declared_input - 0.05 {
+                    return None;
+                }
+                Some((effective_input * fps).round().max(1.0) as u64)
+            });
+            let match_eff = eff_n.is_some_and(|n| n.abs_diff(out_n) <= NB_FRAMES_SLACK);
+            if diff_declared > NB_FRAMES_SLACK && !match_eff {
+                return Some(format!(
                 "Frame count mismatch: Input={in_n}, Output={out_n}, Diff={diff_declared} (slack {NB_FRAMES_SLACK})"
             ));
+            }
         }
     }
 
@@ -1180,7 +1239,9 @@ fn check_pair_soft_warnings(input_info: &Value, output_info: &Value) -> Vec<Stri
         }
     }
     // Container/format duration can track longer audio while video planes match (hybrid `-shortest`).
-    if let (Some(in_fmt), Some(out_fmt)) = (format_duration(input_info), format_duration(output_info)) {
+    if let (Some(in_fmt), Some(out_fmt)) =
+        (format_duration(input_info), format_duration(output_info))
+    {
         let fmt_diff = (in_fmt - out_fmt).abs();
         if fmt_diff > 0.1 {
             let in_vid = video_stream_duration(input_info).unwrap_or(in_fmt);
@@ -1724,10 +1785,7 @@ mod tests {
 
     #[test]
     fn cleanup_removes_known_intermediates() {
-        let dir = std::env::temp_dir().join(format!(
-            "gigamux_cleanup_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gigamux_cleanup_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let stem = "clip";
@@ -1796,12 +1854,7 @@ mod tests {
 
     #[test]
     fn argv_force_overwrite_swaps_n_for_y() {
-        let v = argv_force_overwrite(&[
-            "ffmpeg".into(),
-            "-n".into(),
-            "-i".into(),
-            "in.mp4".into(),
-        ]);
+        let v = argv_force_overwrite(&["ffmpeg".into(), "-n".into(), "-i".into(), "in.mp4".into()]);
         assert_eq!(v[1], "-y");
         let already = argv_force_overwrite(&["ffmpeg".into(), "-y".into(), "out".into()]);
         assert_eq!(already[1], "-y");
@@ -1889,6 +1942,35 @@ frame=  10649 fps=145 q=18.0 Lsize=  1KiB\n";
         // Surplus still rejected (wrong slice / padded IVF).
         assert!(!frame_shortfall_ok(256856, 256855));
         assert!(!frame_shortfall_ok(458115, 458115));
+    }
+
+    fn video_info(r: &str, avg: &str, nb: &str, duration: &str) -> Value {
+        serde_json::json!({
+            "streams": [{
+                "codec_type": "video",
+                "r_frame_rate": r,
+                "avg_frame_rate": avg,
+                "nb_frames": nb,
+                "duration": duration
+            }],
+            "format": { "duration": duration }
+        })
+    }
+
+    #[test]
+    fn vfr_duration_uses_stream_timestamps_not_frame_count() {
+        // r=60 and avg=20: nb/r would be 20s, but the timestamp span is 60s.
+        let info = video_info("60/1", "20/1", "1200", "60.0");
+        assert!(video_uses_timestamp_duration(&info));
+        assert!((video_stream_duration(&info).unwrap() - 60.0).abs() < 1e-9);
+        // CFR keeps nb_frames/fps even when the container duration is a hair longer.
+        let cfr = video_info("60/1", "60/1", "600", "10.02");
+        assert!(!video_uses_timestamp_duration(&cfr));
+        assert!((video_stream_duration(&cfr).unwrap() - 10.0).abs() < 1e-9);
+        // Rate tags can agree while nb_frames/fps still misses the timestamp span.
+        let skewed = video_info("20/1", "20/1", "28973", "1436.767");
+        assert!(video_uses_timestamp_duration(&skewed));
+        assert!((video_stream_duration(&skewed).unwrap() - 1436.767).abs() < 1e-9);
     }
 
     #[test]

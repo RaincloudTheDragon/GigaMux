@@ -10,26 +10,27 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::chunk::{
-    chunk_frame_range, chunk_output_name, estimate_total_frames, list_chunk_paths,
-    choose_fps_f64, choose_fps_rate_str, parse_chunk_filename, write_ffconcat, CHUNK_SEEK_PAD_S,
+    choose_fps_f64, choose_fps_rate_str, chunk_frame_range, chunk_output_name,
+    estimate_total_frames, list_chunk_paths, parse_chunk_filename, write_ffconcat,
+    CHUNK_SEEK_PAD_S,
 };
 use crate::flamenco::{
     FarmChunkCheck, FarmCleanup, FarmFinalCheck, FarmVmafPart, FarmVmafSpec, FlamencoIntegrity,
 };
-use crate::probe::copy_mtime;
-use crate::vmaf::{vmaf_part_sidecar_path, vmaf_sidecar_path};
 use crate::gpu::{encoder_metadata_tags, GpuChoice, HwCatalog};
 use crate::job_log::{JobLog, JobLogKind};
+use crate::prefs::{CeilingMode, EncodeSlot};
+use crate::probe::copy_mtime;
 use crate::probe::{
     audio_bitrate_k, audio_codec_name, file_info, require_tools, thumbnail_rgba_at,
-    video_ceiling_k, video_codec_name, video_color_meta, video_has_alpha, video_pix_fmt,
-    RgbaThumb, VideoColorMeta,
+    video_ceiling_k, video_codec_name, video_color_meta, video_has_alpha, video_pix_fmt, RgbaThumb,
+    VideoColorMeta,
 };
-use crate::prefs::{CeilingMode, EncodeSlot};
 use crate::targets::{
     audio_encode_for, delivery_pix_fmt, AlphaVideo, AudioEncode, OpaqueVideo, OutContainer,
     TestBatch,
 };
+use crate::vmaf::{vmaf_part_sidecar_path, vmaf_sidecar_path};
 use crate::webm_alpha::{mux_vp9_alpha_webm, wants_qsv_alpha_hybrid};
 
 /// Frame-accurate farm chunk trim (video-only encode).
@@ -62,13 +63,29 @@ pub enum EncodeEvent {
         duration_s: f64,
     },
     /// Live ffmpeg out-time for the current file (seconds).
-    FileProgress { out_time_s: f64 },
+    FileProgress {
+        out_time_s: f64,
+    },
     /// Source frame at current out-time (throttled; for UI live preview).
-    LiveThumb { name: String, thumb: RgbaThumb },
-    FileSkipped { name: String },
-    FileDone { name: String },
-    FileFailed { name: String, error: String },
-    Finished { ok: usize, skipped: usize, failed: usize },
+    LiveThumb {
+        name: String,
+        thumb: RgbaThumb,
+    },
+    FileSkipped {
+        name: String,
+    },
+    FileDone {
+        name: String,
+    },
+    FileFailed {
+        name: String,
+        error: String,
+    },
+    Finished {
+        ok: usize,
+        skipped: usize,
+        failed: usize,
+    },
 }
 
 /// Options for one batch run.
@@ -236,10 +253,7 @@ fn deliver_path(
 ) -> PathBuf {
     // Last-dot only: `foo.ts.mp4` stem is `foo.ts` (a name with a dot, not a second extension).
     // Do not use Path::with_extension on the stem — it would replace `.ts` and yield `foo.mp4`.
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("out");
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let file_stem = match batch {
         Some(b) => format!("{}{stem}", b.prefix()),
         None => stem.to_string(),
@@ -319,7 +333,12 @@ fn append_audio_args(
         }
         AudioEncode::Aac => {
             let a_k = audio_bitrate_k(input);
-            cmd.extend(["-c:a".into(), "aac".into(), "-b:a".into(), format!("{a_k}k")]);
+            cmd.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                format!("{a_k}k"),
+            ]);
         }
         AudioEncode::Opus => {
             let a_k = audio_bitrate_k(input);
@@ -629,7 +648,10 @@ fn run_qsv_alpha_hybrid(
         cq,
         &color_meta,
     );
-    on_line("hybrid: dual encode (vp9_qsv color + libvpx alpha)".into(), None);
+    on_line(
+        "hybrid: dual encode (vp9_qsv color + libvpx alpha)".into(),
+        None,
+    );
     if let Err(e) = run_ffmpeg(&dual, cancel, &mut on_line) {
         cleanup(&tmp);
         return Err(format!("hybrid dual encode: {e}"));
@@ -639,7 +661,10 @@ fn run_qsv_alpha_hybrid(
         return Err("cancelled".into());
     }
 
-    on_line("hybrid: remux WebM AlphaMode + BlockAdditional".into(), None);
+    on_line(
+        "hybrid: remux WebM AlphaMode + BlockAdditional".into(),
+        None,
+    );
     if let Err(e) = mux_vp9_alpha_webm(&color_ivf, &alpha_ivf, &video_webm, &color_meta) {
         cleanup(&tmp);
         return Err(format!("hybrid remux: {e}"));
@@ -685,7 +710,12 @@ fn append_nvenc_profile(cmd: &mut Vec<String>, opaque: OpaqueVideo, pix: &str) {
 }
 
 /// Disable B-frames on opaque HEVC/H.264/AV1 paths (AME/Influx-friendly; skips edit-list delay).
-fn append_no_b_frames(cmd: &mut Vec<String>, opaque_video: OpaqueVideo, use_nvenc: bool, has_alpha: bool) {
+fn append_no_b_frames(
+    cmd: &mut Vec<String>,
+    opaque_video: OpaqueVideo,
+    use_nvenc: bool,
+    has_alpha: bool,
+) {
     // libvpx / α / QSV-VP9 do not use the HEVC-style B-frame + elst packing Influx warns about.
     if has_alpha || opaque_video.is_libvpx() {
         return;
@@ -771,9 +801,8 @@ fn build_cmd(
         cmd.push(input.to_string_lossy().into_owned());
     }
     // Cheap brand-tag gate: OBS Hybrid / frag ISOBMFF. Dual-open so video demux is not truncated.
-    let dual_open = !video_only
-        && !audio_codec_name(info).is_empty()
-        && source_needs_dual_open(info);
+    let dual_open =
+        !video_only && !audio_codec_name(info).is_empty() && source_needs_dual_open(info);
     if dual_open {
         cmd.push("-i".into());
         cmd.push(input.to_string_lossy().into_owned());
@@ -1006,18 +1035,17 @@ fn append_mp4_cfr_timing(cmd: &mut Vec<String>, info: &serde_json::Value, reenco
         return;
     };
     if reencode {
-        cmd.extend([
-            "-fps_mode".into(),
-            "cfr".into(),
-            "-r".into(),
-            rate.clone(),
-        ]);
+        cmd.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), rate.clone()]);
     }
     cmd.extend(["-video_track_timescale".into(), ts.to_string()]);
 }
 
 /// Stamp GigaMux_* / encoder tags. MP4 needs `use_metadata_tags` or custom keys stay invisible to ffprobe (Lavf still owns `encoder`).
-fn append_gigamux_metadata(cmd: &mut Vec<String>, container: OutContainer, tags: &[(String, String)]) {
+fn append_gigamux_metadata(
+    cmd: &mut Vec<String>,
+    container: OutContainer,
+    tags: &[(String, String)],
+) {
     if tags.is_empty() {
         return;
     }
@@ -1054,7 +1082,9 @@ fn run_ffmpeg(
     cancel: &AtomicBool,
     mut on_line: impl FnMut(String, Option<f64>),
 ) -> Result<(), String> {
-    let (prog, args) = argv.split_first().ok_or_else(|| "empty ffmpeg argv".to_string())?;
+    let (prog, args) = argv
+        .split_first()
+        .ok_or_else(|| "empty ffmpeg argv".to_string())?;
     let spawned = crate::ffmpeg_active::tool_command(prog)
         .args(args)
         .stdin(Stdio::null())
@@ -1257,7 +1287,9 @@ pub fn run_batch(
         return;
     }
     if !opts.input_dir.is_dir() {
-        on_event(EncodeEvent::Log("input folder missing or not a directory".into()));
+        on_event(EncodeEvent::Log(
+            "input folder missing or not a directory".into(),
+        ));
         on_event(EncodeEvent::Finished {
             ok: 0,
             skipped: 0,
@@ -1295,13 +1327,11 @@ pub fn run_batch(
         });
     }
     if inputs.is_empty() {
-        on_event(EncodeEvent::Log(
-            if opts.only_names.is_some() {
-                "no matching input file to encode".into()
-            } else {
-                "no supported video files in input folder".into()
-            },
-        ));
+        on_event(EncodeEvent::Log(if opts.only_names.is_some() {
+            "no matching input file to encode".into()
+        } else {
+            "no supported video files in input folder".into()
+        }));
         on_event(EncodeEvent::Finished {
             ok: 0,
             skipped: 0,
@@ -1376,9 +1406,7 @@ pub fn run_batch(
                 .unwrap_or_else(|| output.display().to_string());
             if output.is_file() {
                 skipped += 1;
-                on_event(EncodeEvent::FileSkipped {
-                    name: out_name,
-                });
+                on_event(EncodeEvent::FileSkipped { name: out_name });
                 continue;
             }
             let pass_label = batch.map(|b| b.label().to_string()).unwrap_or_default();
@@ -1430,8 +1458,7 @@ pub fn run_batch(
             total: total_files,
             duration_s,
         });
-        let (auto_k, auto_label) =
-            video_ceiling_k(&input, &info, opts.ceiling_mode.use_peak());
+        let (auto_k, auto_label) = video_ceiling_k(&input, &info, opts.ceiling_mode.use_peak());
         // Manual override replaces auto ceiling so users can raise (or lower) maxrate.
         let (bitrate_k, src_label) = match slot.maxrate_override_k.filter(|&k| k > 0) {
             Some(k) => (k, format!("override {k}k (auto {auto_k}k / {auto_label})")),
@@ -1448,7 +1475,11 @@ pub fn run_batch(
             slot.alpha_container == OutContainer::Webm,
         );
         let path_label = if has_alpha {
-            format!("α {} {}", slot.alpha_video.label(), slot.alpha_container.label())
+            format!(
+                "α {} {}",
+                slot.alpha_video.label(),
+                slot.alpha_container.label()
+            )
         } else {
             format!(
                 "opaque {} {}",
@@ -1660,7 +1691,10 @@ pub fn build_farm_ffmpeg_argv(req: &FarmEncodeRequest) -> Result<FarmFfmpegComma
         return Err(format!("input not found: {}", req.input.display()));
     }
     if !req.output_dir.is_dir() {
-        return Err(format!("output dir not found: {}", req.output_dir.display()));
+        return Err(format!(
+            "output dir not found: {}",
+            req.output_dir.display()
+        ));
     }
     let info = file_info(&req.input)?;
     let has_alpha = video_has_alpha(&info);
@@ -1733,8 +1767,7 @@ pub fn build_farm_ffmpeg_argv(req: &FarmEncodeRequest) -> Result<FarmFfmpegComma
 
 fn first_video_stream(info: &serde_json::Value) -> Option<&serde_json::Value> {
     info.get("streams")?.as_array()?.iter().find(|s| {
-        s.get("codec_type").and_then(|v| v.as_str()) == Some("video")
-            || s.get("width").is_some()
+        s.get("codec_type").and_then(|v| v.as_str()) == Some("video") || s.get("width").is_some()
     })
 }
 
@@ -1751,7 +1784,10 @@ fn probe_video_fps(info: &serde_json::Value) -> Option<f64> {
     let dur = info
         .get("format")
         .and_then(|f| f.get("duration"))
-        .and_then(|d| d.as_f64().or_else(|| d.as_str().and_then(|s| s.parse().ok())))
+        .and_then(|d| {
+            d.as_f64()
+                .or_else(|| d.as_str().and_then(|s| s.parse().ok()))
+        })
         .filter(|&d| d > 0.0)?;
     Some(n / dur)
 }
@@ -1779,7 +1815,10 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
         return Err(format!("input not found: {}", req.input.display()));
     }
     if !req.output_dir.is_dir() {
-        return Err(format!("output dir not found: {}", req.output_dir.display()));
+        return Err(format!(
+            "output dir not found: {}",
+            req.output_dir.display()
+        ));
     }
     let info = file_info(&req.input)?;
     let has_alpha = video_has_alpha(&info);
@@ -1793,7 +1832,8 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
             "QSV+libvpx alpha hybrid needs build_farm_hybrid_job (not opaque chunk graph)".into(),
         );
     }
-    let fps = probe_video_fps(&info).ok_or_else(|| "cannot probe video fps for chunking".to_string())?;
+    let fps =
+        probe_video_fps(&info).ok_or_else(|| "cannot probe video fps for chunking".to_string())?;
     // Frame split from video length; container duration can track longer audio and inflate expects.
     let duration_s = video_stream_duration_s(&info);
     let total_frames = estimate_total_frames(duration_s, fps, probe_nb_frames(&info))
@@ -2291,7 +2331,10 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
         return Err(format!("input not found: {}", req.input.display()));
     }
     if !req.output_dir.is_dir() {
-        return Err(format!("output dir not found: {}", req.output_dir.display()));
+        return Err(format!(
+            "output dir not found: {}",
+            req.output_dir.display()
+        ));
     }
     let info = file_info(&req.input)?;
     let has_alpha = video_has_alpha(&info);
@@ -2333,7 +2376,8 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
 
     // Always probe frames so split color/alpha encodes get matching `-frames:v` (remux requires equal IVF counts).
     let fps = probe_video_fps(&info);
-    let total_frames = fps.and_then(|f| estimate_total_frames(video_dur, f, probe_nb_frames(&info)));
+    let total_frames =
+        fps.and_then(|f| estimate_total_frames(video_dur, f, probe_nb_frames(&info)));
     if (alpha_chunks > 1 || color_chunks > 1) && (fps.is_none() || total_frames.is_none()) {
         return Err("cannot probe fps/frames for hybrid chunking".into());
     }
@@ -2826,7 +2870,9 @@ mod tests {
             "compatible_brands": "isomiso2mp41",
         }));
         let argv = opaque_hevc_argv(&info);
-        assert!(argv.windows(2).any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
+        assert!(argv
+            .windows(2)
+            .any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
         assert!(argv.windows(2).any(|w| w[0] == "-r" && w[1] == "60/1"));
         assert!(argv
             .windows(2)
@@ -2847,7 +2893,9 @@ mod tests {
         info["streams"][0]["r_frame_rate"] = serde_json::json!("120/1");
         info["streams"][0]["avg_frame_rate"] = serde_json::json!("30/1");
         let argv = opaque_hevc_argv(&info);
-        assert!(argv.windows(2).any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
+        assert!(argv
+            .windows(2)
+            .any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
         assert!(argv.windows(2).any(|w| w[0] == "-r" && w[1] == "30/1"));
         assert!(argv
             .windows(2)
@@ -2905,7 +2953,11 @@ mod tests {
         assert!(!argv.windows(2).any(|w| w[0] == "-map" && w[1] == "1:a?"));
     }
 
-    fn farm_chunk_argv(info: &serde_json::Value, start_frame: u64, frame_count: u64) -> Vec<String> {
+    fn farm_chunk_argv(
+        info: &serde_json::Value,
+        start_frame: u64,
+        frame_count: u64,
+    ) -> Vec<String> {
         build_cmd(
             Path::new("/tmp/in.mp4"),
             Path::new("/tmp/out.c002of010.mp4"),
@@ -2946,20 +2998,26 @@ mod tests {
             assert!(ss_pos < i_pos, "input -ss must precede -i: {argv:?}");
             assert!(argv.iter().any(|a| a.contains("trim=start_frame=")));
             // Pad before start_frame (CHUNK_SEEK_PAD_S), not exact 3000s.
-            assert!(!argv.windows(2).any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
+            assert!(!argv
+                .windows(2)
+                .any(|w| w[0] == "-ss" && w[1] == "3000.000000"));
         }
     }
 
     #[test]
     fn source_is_fragmented_detects_obs_brands() {
-        assert!(source_is_fragmented_mp4(&stub_hevc_aac_info(serde_json::json!({
-            "major_brand": "iso4",
-            "compatible_brands": "iso4isomobs1iso2mp41",
-        }))));
-        assert!(!source_is_fragmented_mp4(&stub_hevc_aac_info(serde_json::json!({
-            "major_brand": "isom",
-            "compatible_brands": "isomiso2mp41",
-        }))));
+        assert!(source_is_fragmented_mp4(&stub_hevc_aac_info(
+            serde_json::json!({
+                "major_brand": "iso4",
+                "compatible_brands": "iso4isomobs1iso2mp41",
+            })
+        )));
+        assert!(!source_is_fragmented_mp4(&stub_hevc_aac_info(
+            serde_json::json!({
+                "major_brand": "isom",
+                "compatible_brands": "isomiso2mp41",
+            })
+        )));
     }
 
     #[test]
@@ -3079,7 +3137,11 @@ mod tests {
             None,
         )
         .unwrap();
-        let hybrid = submitted.settings.get("hybrid_json").and_then(|v| v.as_str()).unwrap();
+        let hybrid = submitted
+            .settings
+            .get("hybrid_json")
+            .and_then(|v| v.as_str())
+            .unwrap();
         assert!(hybrid.contains("encode-color"));
         assert!(hybrid.contains("\"qsv\""));
         assert!(hybrid.contains("mux-alpha-webm"));
@@ -3090,7 +3152,9 @@ mod tests {
         let tags = encoder_metadata_tags("hevc_nvenc", Some("NVENC_Ada"), false);
         let mut mp4 = Vec::new();
         append_gigamux_metadata(&mut mp4, OutContainer::Mp4, &tags);
-        assert!(mp4.windows(2).any(|w| w[0] == "-movflags" && w[1] == "+use_metadata_tags"));
+        assert!(mp4
+            .windows(2)
+            .any(|w| w[0] == "-movflags" && w[1] == "+use_metadata_tags"));
         assert!(mp4.iter().any(|a| a.starts_with("GigaMux_version=")));
         let mut mkv = Vec::new();
         append_gigamux_metadata(&mut mkv, OutContainer::Mkv, &tags);
@@ -3106,7 +3170,10 @@ mod tests {
             OutContainer::Mp4,
             None,
         );
-        assert_eq!(out.file_name().and_then(|s| s.to_str()), Some("sample.ts.mp4"));
+        assert_eq!(
+            out.file_name().and_then(|s| s.to_str()),
+            Some("sample.ts.mp4")
+        );
         let test = deliver_path(
             Path::new("clip.ts.mp4"),
             Path::new("out"),
