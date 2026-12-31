@@ -7927,7 +7927,36 @@ impl GigaMuxApp {
                         ui.label(egui::RichText::new("(empty)").weak());
                     }
                 } else {
-                    for path in files {
+                    // Paint only the rows that intersect the viewport. A rename keeps the full list so the inline editor stays mounted if the row scrolls away.
+                    let renaming_here = self.rename_edit.as_ref().is_some_and(|e| {
+                        e.side == side
+                            && files.iter().any(|p| {
+                                p.file_name().is_some_and(|n| n.to_string_lossy() == e.old_name)
+                            })
+                    });
+                    let row_h = ui.spacing().interact_size.y;
+                    let spacing_y = ui.spacing().item_spacing.y;
+                    let stride = (row_h + spacing_y).max(1.0);
+                    let content_top = ui.cursor().top();
+                    let clip = ui.clip_rect();
+                    let n = files.len();
+                    let (first, last) = if renaming_here {
+                        (0, n)
+                    } else {
+                        let first = (((clip.top() - content_top) / stride).floor() as isize - 1)
+                            .clamp(0, n as isize) as usize;
+                        let last = (((clip.bottom() - content_top) / stride).ceil() as isize + 1)
+                            .clamp(0, n as isize) as usize;
+                        (first, last.max(first))
+                    };
+                    if first > 0 {
+                        let skip_h = first as f32 * row_h + first.saturating_sub(1) as f32 * spacing_y;
+                        ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), skip_h),
+                            egui::Sense::hover(),
+                        );
+                    }
+                    for path in &files[first..last] {
                         let name = path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -7990,6 +8019,7 @@ impl GigaMuxApp {
                         });
                         let mut commit_rename: Option<RenameCommitMode> = None;
                         let row = ui.horizontal(|ui| {
+                            ui.set_min_height(row_h);
                             let resp = if renaming {
                                 let edit = self.rename_edit.as_mut().unwrap();
                                 let te = egui::TextEdit::singleline(&mut edit.draft)
@@ -8056,24 +8086,6 @@ impl GigaMuxApp {
                         let resp = row.inner;
                         // Full row (name + chips) for marquee hit-testing.
                         row_rects.push((name.clone(), row.response.rect));
-                        // Keyboard nav asks once; snap only if the row is off-screen.
-                        if self.scroll_sel_into_view
-                            && self.active.as_ref().is_some_and(|(s, n)| {
-                                *s == side && n == &name
-                            })
-                        {
-                            let clip = ui.clip_rect();
-                            let row = resp.rect;
-                            let on_screen = clip.y_range().contains(row.top())
-                                && clip.y_range().contains(row.bottom());
-                            if !on_screen {
-                                resp.scroll_to_me_animation(
-                                    Some(egui::Align::Center),
-                                    egui::style::ScrollAnimation::none(),
-                                );
-                            }
-                            self.scroll_sel_into_view = false;
-                        }
                         if resp.clicked() && !renaming {
                             let (shift, ctrl) = ui.ctx().input(|i| {
                                 (i.modifiers.shift, i.modifiers.command)
@@ -8306,6 +8318,39 @@ impl GigaMuxApp {
                             }
                         });
                     }
+                    let rest = n.saturating_sub(last);
+                    if rest > 0 {
+                        let rest_h = rest as f32 * row_h + rest.saturating_sub(1) as f32 * spacing_y;
+                        ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), rest_h),
+                            egui::Sense::hover(),
+                        );
+                    }
+                    // Keyboard nav asks once; snap only if the selected row is off-screen.
+                    if self.scroll_sel_into_view
+                        && self.active.as_ref().is_some_and(|(s, _)| *s == side)
+                    {
+                        let active_name = self.active.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+                        if let Some(idx) = files.iter().position(|p| {
+                            p.file_name().is_some_and(|n| n.to_string_lossy() == active_name)
+                        }) {
+                            let y = content_top + idx as f32 * stride;
+                            let row = egui::Rect::from_min_size(
+                                egui::pos2(clip.left(), y),
+                                egui::vec2(clip.width(), row_h),
+                            );
+                            let on_screen = clip.y_range().contains(row.top())
+                                && clip.y_range().contains(row.bottom());
+                            if !on_screen {
+                                ui.scroll_to_rect_animation(
+                                    row,
+                                    Some(egui::Align::Center),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                            self.scroll_sel_into_view = false;
+                        }
+                    }
                 }
                 // Trailing blank absorbs presses for marquee / clear.
                 let fill = ui.available_size().max(egui::vec2(1.0, 24.0));
@@ -8439,11 +8484,7 @@ impl GigaMuxApp {
                 // PgUp/PgDn step ≈ one viewport of rows (overlap by one).
                 if self.active.as_ref().is_some_and(|(s, _)| *s == side) {
                     let clip_h = ui.clip_rect().height();
-                    let row_h = row_rects
-                        .first()
-                        .map(|(_, r)| r.height())
-                        .unwrap_or(22.0)
-                        .max(1.0);
+                    let row_h = ui.spacing().interact_size.y.max(1.0);
                     let visible = (clip_h / row_h).floor() as usize;
                     self.folder_page_rows = visible.saturating_sub(1).max(1);
                 }
