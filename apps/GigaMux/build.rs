@@ -88,7 +88,10 @@ fn run_cargo_build(workspace: &Path, target_dir: &Path, target: Option<&str>, re
     }
     // Drop host cfg bleed that confuses nested builds / zig linker selection.
     scrub_nested_cargo_env(&mut cmd);
-    eprintln!("gigamux build.rs: {cargo} build -p gigamux-check (target-dir {})", target_dir.display());
+    eprintln!(
+        "gigamux build.rs: {cargo} build -p gigamux-check (target-dir {})",
+        target_dir.display()
+    );
     let status = cmd
         .status()
         .unwrap_or_else(|e| panic!("spawn `{cargo} build -p gigamux-check`: {e}"));
@@ -114,7 +117,9 @@ fn run_cargo_zigbuild(workspace: &Path, target_dir: &Path, release: bool) {
         cmd.arg("--release");
     }
     scrub_nested_cargo_env(&mut cmd);
-    eprintln!("gigamux build.rs: cargo zigbuild -p gigamux-check --target x86_64-unknown-linux-gnu");
+    eprintln!(
+        "gigamux build.rs: cargo zigbuild -p gigamux-check --target x86_64-unknown-linux-gnu"
+    );
     let status = cmd
         .status()
         .unwrap_or_else(|e| panic!("spawn `cargo zigbuild` (is cargo-zigbuild installed?): {e}"));
@@ -127,9 +132,8 @@ fn run_cargo_zigbuild(workspace: &Path, target_dir: &Path, release: bool) {
 }
 
 fn copy_helper(src: &Path, dest: &Path) {
-    fs::copy(src, dest).unwrap_or_else(|e| {
-        panic!("copy {} → {}: {e}", src.display(), dest.display())
-    });
+    fs::copy(src, dest)
+        .unwrap_or_else(|e| panic!("copy {} → {}: {e}", src.display(), dest.display()));
 }
 
 /// Publish staged helper paths to the app as a normal status, not a cargo warning.
@@ -142,7 +146,10 @@ fn note_staged_helpers(dir: &Path) {
         }
     }
     if !parts.is_empty() {
-        println!("cargo:rustc-env=GIGAMUX_STAGED_HELPER={}", parts.join(" · "));
+        println!(
+            "cargo:rustc-env=GIGAMUX_STAGED_HELPER={}",
+            parts.join(" · ")
+        );
     }
 }
 
@@ -196,8 +203,12 @@ fn embed_windows_icon() {
         let mut res = winres::WindowsResource::new();
         res.set_icon("../../packaging/windows/gigamux.ico");
         res.set("ProductName", "GigaMux");
-        res.set("FileDescription", "GigaMux visually lossless bulk re-encoder");
-        res.compile().unwrap_or_else(|e| panic!("embed gigamux.ico: {e}"));
+        res.set(
+            "FileDescription",
+            "GigaMux visually lossless bulk re-encoder",
+        );
+        res.compile()
+            .unwrap_or_else(|e| panic!("embed gigamux.ico: {e}"));
     }
 }
 

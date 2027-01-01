@@ -18,9 +18,9 @@ use raw_window_handle::{
 };
 
 mod app_icon;
+mod ffmpeg_idle_pause;
 #[cfg(windows)]
 mod taskbar_progress;
-mod ffmpeg_idle_pause;
 #[cfg(any(windows, target_os = "linux"))]
 mod tray;
 
@@ -44,40 +44,35 @@ impl HasDisplayHandle for NativeDialogParent {
 }
 
 use gigamux_core::check::{
-    check_issue_category, check_issue_severity, delete_issue_outputs, integrity_blocked_outputs,
-    is_chunk_filename, issue_has_deletable_output, list_media, permanent_delete_file,
-    check_pair_stem, restore_trashed_file, run_check, trash_file, CheckIssue, CheckReport,
+    check_issue_category, check_issue_severity, check_pair_stem, delete_issue_outputs,
+    integrity_blocked_outputs, is_chunk_filename, issue_has_deletable_output, list_media,
+    permanent_delete_file, restore_trashed_file, run_check, trash_file, CheckIssue, CheckReport,
     CheckSeverity,
 };
 use gigamux_core::chunk::{chunk_time_range, farm_auto_chunks, FARM_CHUNK_MAX};
 use gigamux_core::encode::{
-    build_farm_chunked_job, build_farm_ffmpeg_argv, build_farm_hybrid_job, farm_integrity_for_chunked,
-    farm_integrity_for_hybrid, farm_integrity_for_single, farm_vmaf_spec, run_batch,
-    write_farm_ffconcat, write_farm_hybrid_ffconcats, EncodeEvent, EncodeOptions, FarmEncodeRequest,
+    build_farm_chunked_job, build_farm_ffmpeg_argv, build_farm_hybrid_job,
+    farm_integrity_for_chunked, farm_integrity_for_hybrid, farm_integrity_for_single,
+    farm_vmaf_spec, run_batch, write_farm_ffconcat, write_farm_hybrid_ffconcats, EncodeEvent,
+    EncodeOptions, FarmEncodeRequest,
+};
+use gigamux_core::ffmpeg_active::{
+    active_ffmpeg_pid, begin_tool_shutdown, install_kill_on_close_job, kill_process_tree,
 };
 use gigamux_core::flamenco::{
-    cancel_exec_mode_for_manager_version, delete_worker_tag, deploy_gigamux_manager,
-    cleanup_farm_probe_out_dir, discover_manager, export_worker_yamls, farm_probe_out_dir,
-    worker_task_types_plaintext, farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status,
-    fetch_job_tasks, fetch_worker_tags,
-    fetch_task_log, fetch_workers, flamenco_job_terminal, flamenco_script_hint,
-    infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job, FarmChunkPrep,
+    cancel_exec_mode_for_manager_version, cleanup_farm_probe_out_dir, delete_worker_tag,
+    deploy_gigamux_manager, discover_manager, export_worker_yamls, farm_probe_out_dir,
+    farm_slot_use_hardware, farm_task_type_for_slot, fetch_job_status, fetch_job_tasks,
+    fetch_task_log, fetch_worker_tags, fetch_workers, flamenco_job_terminal, flamenco_script_hint,
+    infer_twoway_local_prefix, local_gigamux_js_present, make_gigamux_chunked_job,
     make_gigamux_encode_job, make_gigamux_hybrid_job, make_gigamux_probe_job,
     make_gigamux_vmaf_job, manager_web_url, merge_farm_probe_dir, normalize_check_exe_path,
     pick_log_task, pin_worker_for_probe, ping_manager, recommend_task_types_from_reports,
     resolve_flamenco_check_exe, restore_worker_tags_after_probe, submit_job,
-    worker_status_probeable, CancelExecMode,
+    worker_status_probeable, worker_task_types_plaintext, CancelExecMode, FarmChunkPrep,
     FarmProbeInventory, FarmProbeTaskTypeReport, FarmVmafMode, FarmVmafSpec, FlamencoTwoway,
-    ProbeWorkerPin, WorkerTaskTypeRecommendation, CAPABILITY_TASK_TYPES,
-    FARM_JOB_PRIORITY_DEFAULT, FARM_JOB_PRIORITY_MAX, FARM_JOB_PRIORITY_MIN, FARM_VMAF_JOB_PRIORITY,
-};
-use gigamux_core::wants_qsv_alpha_hybrid;
-use gigamux_core::ffmpeg_active::{
-    active_ffmpeg_pid, begin_tool_shutdown, install_kill_on_close_job, kill_process_tree,
-};
-use gigamux_core::vmaf::{
-    hide_vmaf_sidecars, libvmaf_available, purge_unused_vmaf_sidecars, read_vmaf_sidecar, run_vmaf,
-    vmaf_sidecar_path, VmafEvent, VmafReport,
+    ProbeWorkerPin, WorkerTaskTypeRecommendation, CAPABILITY_TASK_TYPES, FARM_JOB_PRIORITY_DEFAULT,
+    FARM_JOB_PRIORITY_MAX, FARM_JOB_PRIORITY_MIN, FARM_VMAF_JOB_PRIORITY,
 };
 use gigamux_core::gpu::{probe_local_encoders, GpuChoice, HwCatalog, NvencGeneration};
 use gigamux_core::job_log;
@@ -86,15 +81,19 @@ use gigamux_core::preview_cache::{self, PersistedPreviewCache, PersistedPreviewE
 use gigamux_core::probe::{
     codec_heat, codec_tag, container_heat, enrich_summary_bitrates, file_info, format_bytes,
     format_length, format_mtime, media_summary_fast, pix_fmt_chip_tag, pix_fmt_heat,
-    rate_mode_chip_tag,
-    rate_mode_heat, size_delta, thumbnail_rgba, truncate_cli_err, video_has_alpha, FrameTiming,
-    MediaSummary, RgbaThumb, SizeDelta, THUMB_FMT, THUMB_H, THUMB_W,
+    rate_mode_chip_tag, rate_mode_heat, size_delta, thumbnail_rgba, truncate_cli_err,
+    video_has_alpha, FrameTiming, MediaSummary, RgbaThumb, SizeDelta, THUMB_FMT, THUMB_H, THUMB_W,
 };
 use gigamux_core::targets::{
     audio_encode_for, audio_must_recode, cycle_alpha_container, cycle_opaque_container, pair_stem,
     pix_fmt_convert_warning, strip_test_prefix, AlphaVideo, AudioEncode, OpaqueVideo, OutContainer,
     TestBatch,
 };
+use gigamux_core::vmaf::{
+    hide_vmaf_sidecars, libvmaf_available, purge_unused_vmaf_sidecars, read_vmaf_sidecar, run_vmaf,
+    vmaf_sidecar_path, VmafEvent, VmafReport,
+};
+use gigamux_core::wants_qsv_alpha_hybrid;
 
 /// Live dual-bar encode progress (current file + whole batch).
 struct EncodeProgress {
@@ -150,7 +149,10 @@ impl EncodeProgress {
     }
 
     fn batch_label(&self) -> String {
-        Self::time_label(self.batch_started.elapsed().as_secs_f64(), self.batch_frac())
+        Self::time_label(
+            self.batch_started.elapsed().as_secs_f64(),
+            self.batch_frac(),
+        )
     }
 }
 
@@ -174,7 +176,11 @@ fn native_options() -> eframe::NativeOptions {
             .with_title("GigaMux")
             .with_icon({
                 let (rgba, w, h) = app_icon::rgba();
-                egui::IconData { rgba, width: w, height: h }
+                egui::IconData {
+                    rgba,
+                    width: w,
+                    height: h,
+                }
             })
             // Required on Windows — otherwise dropped_files stays empty.
             .with_drag_and_drop(true),
@@ -303,7 +309,9 @@ fn check_severity_color(sev: CheckSeverity) -> egui::Color32 {
 /// Progress from a background Flamenco submit batch.
 enum FarmSubmitEvent {
     Log(String),
-    Started { total: usize },
+    Started {
+        total: usize,
+    },
     /// About to build/submit this input (`index` is 1-based).
     Item {
         index: usize,
@@ -1249,10 +1257,7 @@ impl GigaMuxApp {
     }
 
     fn is_selected(&self, side: FileSide, name: &str) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|(s, _)| *s == side)
-            && self.selected.contains(name)
+        self.active.as_ref().is_some_and(|(s, _)| *s == side) && self.selected.contains(name)
     }
 
     /// Ordered selected basenames on the active side (list order).
@@ -1456,7 +1461,10 @@ impl GigaMuxApp {
     /// Test-mode outputs keep their own score (input is not overwritten per-pass).
     /// Farm chunk outputs keep an output-side score without mirroring onto the input.
     fn live_vmaf_score(&self, side: FileSide, name: &str) -> Option<f64> {
-        let score = self.preview_cache.get(&Self::preview_key(side, name))?.vmaf_score?;
+        let score = self
+            .preview_cache
+            .get(&Self::preview_key(side, name))?
+            .vmaf_score?;
         // Chunk / test-prefixed outputs: score lives on the output key alone.
         if side == FileSide::Output
             && (is_chunk_filename(name) || strip_test_prefix(name).0.is_some())
@@ -1510,7 +1518,11 @@ impl GigaMuxApp {
                         false
                     } else {
                         let other_key = Self::preview_key(Self::other_side(side), &other_name);
-                        match self.preview_cache.get(&other_key).and_then(|e| e.vmaf_score) {
+                        match self
+                            .preview_cache
+                            .get(&other_key)
+                            .and_then(|e| e.vmaf_score)
+                        {
                             Some(s) if (s - score).abs() < 1e-6 => false,
                             _ => true,
                         }
@@ -1563,7 +1575,10 @@ impl GigaMuxApp {
             }
             if self.active.as_ref().is_some_and(|(_, n)| n == &name) {
                 // Primary was removed — pick another selected name (stable list order).
-                if let Some(next) = self.names_for(side).into_iter().find(|n| self.selected.contains(n))
+                if let Some(next) = self
+                    .names_for(side)
+                    .into_iter()
+                    .find(|n| self.selected.contains(n))
                 {
                     self.set_primary(side, next);
                 }
@@ -1578,11 +1593,12 @@ impl GigaMuxApp {
     /// Shift-click: select inclusive range from anchor → `name` on the same side.
     fn select_range(&mut self, side: FileSide, name: String) {
         let names = self.names_for_nav(side);
-        let Some(anchor) = self
-            .selection_anchor
-            .clone()
-            .or_else(|| self.active.as_ref().filter(|(s, _)| *s == side).map(|(_, n)| n.clone()))
-        else {
+        let Some(anchor) = self.selection_anchor.clone().or_else(|| {
+            self.active
+                .as_ref()
+                .filter(|(s, _)| *s == side)
+                .map(|(_, n)| n.clone())
+        }) else {
             self.select_file(side, name);
             return;
         };
@@ -1677,15 +1693,13 @@ impl GigaMuxApp {
             .find(|n| !deleting.contains(*n))
             .cloned()
             .or_else(|| {
-                indices
-                    .first()
-                    .and_then(|&first| {
-                        (0..first)
-                            .rev()
-                            .map(|i| &side_names[i])
-                            .find(|n| !deleting.contains(*n))
-                            .cloned()
-                    })
+                indices.first().and_then(|&first| {
+                    (0..first)
+                        .rev()
+                        .map(|i| &side_names[i])
+                        .find(|n| !deleting.contains(*n))
+                        .cloned()
+                })
             })
     }
 
@@ -1758,8 +1772,7 @@ impl GigaMuxApp {
     /// Mark preview cache dirty and schedule a background persist (no UI-thread JSON/thumb I/O).
     fn schedule_preview_cache_save(&mut self) {
         self.preview_cache_dirty = true;
-        self.preview_cache_save_at =
-            Some(Instant::now() + Self::PREVIEW_CACHE_SAVE_DEBOUNCE);
+        self.preview_cache_save_at = Some(Instant::now() + Self::PREVIEW_CACHE_SAVE_DEBOUNCE);
     }
 
     /// Snapshot ready entries (incl. thumb RGBA) for an off-thread persist.
@@ -1964,11 +1977,8 @@ impl GigaMuxApp {
                 [thumb.width as usize, thumb.height as usize],
                 &thumb.rgba,
             );
-            entry.texture = Some(ctx.load_texture(
-                format!("thumb-{key}"),
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
+            entry.texture =
+                Some(ctx.load_texture(format!("thumb-{key}"), image, egui::TextureOptions::LINEAR));
         }
     }
 
@@ -2078,8 +2088,7 @@ impl GigaMuxApp {
         let mut to_enrich_out = VecDeque::new();
         let mut to_mtime = VecDeque::new();
         for (key, path) in jobs {
-            let skip_chunk =
-                skip_chunk_enrich && Self::preview_key_is_farm_chunk(&key);
+            let skip_chunk = skip_chunk_enrich && Self::preview_key_is_farm_chunk(&key);
             if let Some(e) = self.preview_cache.get(&key) {
                 if e.fresh_for_ui(&path) {
                     // Manual F5: cheap fingerprint so center-column mtime isn't sticky after farm preserve.
@@ -2190,7 +2199,8 @@ impl GigaMuxApp {
                     }
                     let next_mtime = mtime_q.lock().ok().and_then(|mut q| q.pop_front());
                     if let Some((name, path)) = next_mtime {
-                        if let Some((file_size, mtime_secs)) = preview_cache::file_fingerprint(&path)
+                        if let Some((file_size, mtime_secs)) =
+                            preview_cache::file_fingerprint(&path)
                         {
                             if tx
                                 .send(PreviewMsg::Mtime {
@@ -2244,14 +2254,13 @@ impl GigaMuxApp {
                 if gen != self.cache_gen.load(Ordering::Relaxed) {
                     return;
                 }
-                let (source_path, file_size, mtime_secs) =
-                    match self.preview_path_for_key(&name) {
-                        Some(p) => {
-                            let (sz, mt) = preview_cache::file_fingerprint(&p).unwrap_or((0, 0));
-                            (Some(p), sz, mt)
-                        }
-                        None => (None, 0, 0),
-                    };
+                let (source_path, file_size, mtime_secs) = match self.preview_path_for_key(&name) {
+                    Some(p) => {
+                        let (sz, mt) = preview_cache::file_fingerprint(&p).unwrap_or((0, 0));
+                        (Some(p), sz, mt)
+                    }
+                    None => (None, 0, 0),
+                };
                 let entry = self
                     .preview_cache
                     .entry(name.clone())
@@ -2280,8 +2289,7 @@ impl GigaMuxApp {
                 if drop_pair {
                     if let Some((side, bare)) = Self::split_preview_key(&name) {
                         if let Some(other_name) = self.counterpart_name(side, bare) {
-                            let other_key =
-                                Self::preview_key(Self::other_side(side), &other_name);
+                            let other_key = Self::preview_key(Self::other_side(side), &other_name);
                             if let Some(e) = self.preview_cache.get_mut(&other_key) {
                                 e.vmaf_score = None;
                             }
@@ -2395,10 +2403,7 @@ impl GigaMuxApp {
             } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
                 Ok(parent.to_path_buf())
             } else {
-                Err(format!(
-                    "drop ignored (not a folder): {}",
-                    path.display()
-                ))
+                Err(format!("drop ignored (not a folder): {}", path.display()))
             };
             let _ = tx.send((is_input, dir));
         });
@@ -2517,8 +2522,8 @@ impl GigaMuxApp {
             .or_else(|| pointer.and_then(|p| self.pane_at(p)))
             .or_else(|| {
                 // Exactly one pane needs a folder: accept the drop without a reliable pointer.
-                let in_pick = !Self::folder_configured(&self.prefs.input_dir)
-                    || !self.folder_ok_cached(true);
+                let in_pick =
+                    !Self::folder_configured(&self.prefs.input_dir) || !self.folder_ok_cached(true);
                 let out_pick = !Self::folder_configured(&self.prefs.output_dir)
                     || !self.folder_ok_cached(false);
                 match (in_pick, out_pick) {
@@ -2688,10 +2693,7 @@ impl GigaMuxApp {
             ));
         }
         if result.vmaf_hidden > 0 {
-            self.push_session(format!(
-                "hid {} VMAF sidecar(s)",
-                result.vmaf_hidden
-            ));
+            self.push_session(format!("hid {} VMAF sidecar(s)", result.vmaf_hidden));
         }
         // Output deleted/renamed → drop orphaned input (and vice versa) VMAF so meta stays live.
         if self.scrub_stale_vmaf() {
@@ -2751,10 +2753,7 @@ impl GigaMuxApp {
 
     /// Sum sizes for basenames on `side` from scan maps / preview_cache (missing → 0).
     fn sum_named_bytes(&self, side: FileSide, names: &[String]) -> u64 {
-        names
-            .iter()
-            .map(|n| self.cached_file_bytes(side, n))
-            .sum()
+        names.iter().map(|n| self.cached_file_bytes(side, n)).sum()
     }
 
     /// Bytes of each selected name's counterpart on the other side (skips unpaired).
@@ -2789,10 +2788,8 @@ impl GigaMuxApp {
                 let nav_total = self.names_for_nav(side).len().max(1);
                 if let Some(idx) = self.active_nav_index(side) {
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("{idx}/{nav_total}")).small(),
-                        )
-                        .truncate(),
+                        egui::Label::new(egui::RichText::new(format!("{idx}/{nav_total}")).small())
+                            .truncate(),
                     );
                     ui.label(egui::RichText::new("·").small().weak());
                 }
@@ -3141,7 +3138,10 @@ impl GigaMuxApp {
         }
         let names: Vec<String> = if let Some(n) = only_name {
             vec![n]
-        } else if self.active.as_ref().is_some_and(|(s, _)| *s == FileSide::Input)
+        } else if self
+            .active
+            .as_ref()
+            .is_some_and(|(s, _)| *s == FileSide::Input)
             && !self.selected.is_empty()
         {
             self.selected_names_ordered()
@@ -3217,7 +3217,6 @@ impl GigaMuxApp {
         }
         lines
     }
-
 
     /// Submit the given inputs to Flamenco (one job each; stock worker `exec` via `GigaMux.js`).
     /// Validates on the UI thread, then posts jobs from a worker so large batches stay responsive.
@@ -3982,9 +3981,7 @@ impl GigaMuxApp {
             ));
         }
         for host in &rep.unmatched {
-            self.push_session(format!(
-                "Flamenco task_types: no worker named {host:?}"
-            ));
+            self.push_session(format!("Flamenco task_types: no worker named {host:?}"));
         }
         if rep.recommendations.is_empty() && rep.unmatched.is_empty() {
             self.push_session("Flamenco task_types: no host JSON yet");
@@ -4009,10 +4006,7 @@ impl GigaMuxApp {
             || self.farm_probe_submit_inflight
             || self.farm_probe_apply_inflight
             || self.farm_probe_restores_inflight > 0
-            || self
-                .farm_jobs
-                .iter()
-                .any(|j| j.probe_tag_restore.is_some())
+            || self.farm_jobs.iter().any(|j| j.probe_tag_restore.is_some())
         {
             return;
         }
@@ -4020,7 +4014,10 @@ impl GigaMuxApp {
         let out_dir = self.prefs.output_dir.clone();
         if url.is_empty() || !Self::folder_configured(&out_dir) {
             self.farm_probe_await_apply = false;
-            self.alert_error("Flamenco", "set Manager URL and output folder before applying farm probe");
+            self.alert_error(
+                "Flamenco",
+                "set Manager URL and output folder before applying farm probe",
+            );
             return;
         }
         self.farm_probe_await_apply = false;
@@ -4106,7 +4103,10 @@ impl GigaMuxApp {
             return;
         }
         if !Self::folder_configured(&self.prefs.output_dir) {
-            self.alert_error("Flamenco", "set output folder (probe JSON is written there)");
+            self.alert_error(
+                "Flamenco",
+                "set output folder (probe JSON is written there)",
+            );
             return;
         }
         let output_dir = self.prefs.output_dir.clone();
@@ -4137,24 +4137,22 @@ impl GigaMuxApp {
             // Share merge must not delay the first pin/submit (SMB can be slow).
             let merge_tx = tx.clone();
             let merge_dir = out_dir.clone();
-            let merge_handle = thread::spawn(move || {
-                match merge_farm_probe_dir(&merge_dir) {
-                    Ok(from_disk) => {
-                        let _ = merge_tx.send(ProbeFarmEvent::PrefsMerge(from_disk.clone()));
-                        let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
-                            "Flamenco farm probe merge: hosts={} gens=[{}] qsv={} vmaf={} ({})",
-                            from_disk.hosts.len(),
-                            from_disk.nvenc_gens.join(", "),
-                            from_disk.has_qsv,
-                            from_disk.has_vmaf,
-                            merge_dir.display()
-                        )));
-                    }
-                    Err(e) => {
-                        let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
-                            "Flamenco farm probe merge: {e}"
-                        )));
-                    }
+            let merge_handle = thread::spawn(move || match merge_farm_probe_dir(&merge_dir) {
+                Ok(from_disk) => {
+                    let _ = merge_tx.send(ProbeFarmEvent::PrefsMerge(from_disk.clone()));
+                    let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
+                        "Flamenco farm probe merge: hosts={} gens=[{}] qsv={} vmaf={} ({})",
+                        from_disk.hosts.len(),
+                        from_disk.nvenc_gens.join(", "),
+                        from_disk.has_qsv,
+                        from_disk.has_vmaf,
+                        merge_dir.display()
+                    )));
+                }
+                Err(e) => {
+                    let _ = merge_tx.send(ProbeFarmEvent::Log(format!(
+                        "Flamenco farm probe merge: {e}"
+                    )));
                 }
             });
 
@@ -4174,10 +4172,11 @@ impl GigaMuxApp {
                     let mut del_handles = Vec::with_capacity(leftovers.len());
                     for (id, name) in leftovers {
                         let url = url.clone();
-                        del_handles.push(thread::spawn(move || match delete_worker_tag(&url, &id)
-                        {
-                            Ok(()) => Ok(name),
-                            Err(e) => Err(format!("{name}: {e}")),
+                        del_handles.push(thread::spawn(move || {
+                            match delete_worker_tag(&url, &id) {
+                                Ok(()) => Ok(name),
+                                Err(e) => Err(format!("{name}: {e}")),
+                            }
                         }));
                     }
                     let mut gone = 0usize;
@@ -4379,9 +4378,7 @@ impl GigaMuxApp {
         let out_path = self.prefs.output_dir.join(out_name);
         let sidecar = vmaf_sidecar_path(&out_path);
         if read_vmaf_sidecar(&sidecar).is_some()
-            || self
-                .live_vmaf_score(FileSide::Output, out_name)
-                .is_some()
+            || self.live_vmaf_score(FileSide::Output, out_name).is_some()
         {
             self.push_session(format!("Farm VMAF skip (already scored): {out_name}"));
             self.import_vmaf_sidecars_from_output();
@@ -4449,7 +4446,12 @@ impl GigaMuxApp {
     }
 
     /// Submit a VMAF-only Flamenco job (worker tag `vmaf`).
-    fn submit_farm_vmaf_job(&mut self, job_name: String, pairs: &[FarmVmafSpec], track_label: &str) {
+    fn submit_farm_vmaf_job(
+        &mut self,
+        job_name: String,
+        pairs: &[FarmVmafSpec],
+        track_label: &str,
+    ) {
         let url = self.prefs.flamenco_manager_url.trim().to_string();
         if url.is_empty() {
             self.push_session("Farm VMAF: Manager URL empty");
@@ -4528,8 +4530,7 @@ impl GigaMuxApp {
     /// Drop completed/canceled/failed rows from the session list.
     fn clear_finished_farm_jobs(&mut self) {
         let sel = self.farm_selected_id.clone();
-        self.farm_jobs
-            .retain(|j| !flamenco_job_terminal(&j.status));
+        self.farm_jobs.retain(|j| !flamenco_job_terminal(&j.status));
         if let Some(id) = sel {
             if !self.farm_jobs.iter().any(|j| j.job_id == id) {
                 self.farm_selected_id = self.farm_jobs.first().map(|j| j.job_id.clone());
@@ -4645,10 +4646,7 @@ impl GigaMuxApp {
         }
 
         // Keep polling while the panel is open, or while farm-probe pins still need tag restore.
-        let need_probe_restore = self
-            .farm_jobs
-            .iter()
-            .any(|j| j.probe_tag_restore.is_some());
+        let need_probe_restore = self.farm_jobs.iter().any(|j| j.probe_tag_restore.is_some());
         if !self.farm_panel_open && !need_probe_restore {
             return;
         }
@@ -4708,12 +4706,8 @@ impl GigaMuxApp {
                         Ok(st) => match fetch_job_tasks(&url, job_id) {
                             Ok(tasks) => {
                                 let picked = pick_log_task(&tasks);
-                                let worker = picked
-                                    .map(|t| t.worker.clone())
-                                    .unwrap_or_default();
-                                let task_name = picked
-                                    .map(|t| t.name.clone())
-                                    .unwrap_or_default();
+                                let worker = picked.map(|t| t.worker.clone()).unwrap_or_default();
+                                let task_name = picked.map(|t| t.name.clone()).unwrap_or_default();
                                 (st.status, worker, task_name, None, Some(tasks))
                             }
                             Err(e) => (st.status, String::new(), String::new(), Some(e), None),
@@ -4753,9 +4747,8 @@ impl GigaMuxApp {
                                 }
                             }
                         }
-                        log_task_label = pick_log_task(&tasks).map(|t| {
-                            format!("{} ({})", t.name, t.id.get(..8).unwrap_or(&t.id))
-                        });
+                        log_task_label = pick_log_task(&tasks)
+                            .map(|t| format!("{} ({})", t.name, t.id.get(..8).unwrap_or(&t.id)));
                         log_chunks = Some(chunks);
                     } else {
                         log_chunks = Some(Vec::new());
@@ -4782,10 +4775,7 @@ impl GigaMuxApp {
             return;
         }
         if !self.folders_configured() {
-            self.alert_error(
-                "Encode",
-                "set both input and output folders before Encode",
-            );
+            self.alert_error("Encode", "set both input and output folders before Encode");
             return;
         }
         self.commit_all_slot_edits();
@@ -4833,9 +4823,10 @@ impl GigaMuxApp {
         self.event_rx = Some(rx);
         match only_names.as_deref() {
             Some([n]) => self.push_session(format!("Encode started (selection: {n})…")),
-            Some(names) => {
-                self.push_session(format!("Encode started (selection: {} files)…", names.len()))
-            }
+            Some(names) => self.push_session(format!(
+                "Encode started (selection: {} files)…",
+                names.len()
+            )),
             None => self.push_session("Encode started (all)…"),
         }
         thread::spawn(move || {
@@ -4928,8 +4919,12 @@ impl GigaMuxApp {
             .and_then(|p| self.pane_at(p));
         let side = match hovered {
             Some(side) if !self.names_for(side).is_empty() => side,
-            Some(FileSide::Input) if !self.names_for(FileSide::Output).is_empty() => FileSide::Output,
-            Some(FileSide::Output) if !self.names_for(FileSide::Input).is_empty() => FileSide::Input,
+            Some(FileSide::Input) if !self.names_for(FileSide::Output).is_empty() => {
+                FileSide::Output
+            }
+            Some(FileSide::Output) if !self.names_for(FileSide::Input).is_empty() => {
+                FileSide::Input
+            }
             Some(_) => return,
             None if !self.names_for(FileSide::Input).is_empty() => FileSide::Input,
             None if !self.names_for(FileSide::Output).is_empty() => FileSide::Output,
@@ -5032,9 +5027,7 @@ impl GigaMuxApp {
             return;
         }
         let primary_twin = self.counterpart_name_prefer(side, &primary, prefer);
-        let focus = primary_twin
-            .clone()
-            .or_else(|| landed.first().cloned());
+        let focus = primary_twin.clone().or_else(|| landed.first().cloned());
         if target == FileSide::Output {
             if let Some(ref name) = focus {
                 self.focus_out_test_slot_for(ctx, name);
@@ -5085,10 +5078,7 @@ impl GigaMuxApp {
 
     /// True when `name` is illegal as a basename.
     fn rename_name_invalid(name: &str) -> bool {
-        name.is_empty()
-            || name.contains(['/', '\\', '\0'])
-            || name == "."
-            || name == ".."
+        name.is_empty() || name.contains(['/', '\\', '\0']) || name == "." || name == ".."
     }
 
     /// F2: start inline rename on the active row (bulk applies to the whole selection on commit).
@@ -5179,20 +5169,26 @@ impl GigaMuxApp {
     fn apply_rename_affix_edit(unit: &str, edit: &RenameAffixEdit) -> Result<String, String> {
         let mut s = unit;
         if !edit.rem_pre.is_empty() {
-            s = s.strip_prefix(&edit.rem_pre).ok_or_else(|| {
-                format!("\"{unit}\" is missing prefix \"{}\"", edit.rem_pre)
-            })?;
+            s = s
+                .strip_prefix(&edit.rem_pre)
+                .ok_or_else(|| format!("\"{unit}\" is missing prefix \"{}\"", edit.rem_pre))?;
         }
         if !edit.rem_suf.is_empty() {
-            s = s.strip_suffix(&edit.rem_suf).ok_or_else(|| {
-                format!("\"{unit}\" is missing suffix \"{}\"", edit.rem_suf)
-            })?;
+            s = s
+                .strip_suffix(&edit.rem_suf)
+                .ok_or_else(|| format!("\"{unit}\" is missing suffix \"{}\"", edit.rem_suf))?;
         }
         Ok(format!("{}{s}{}", edit.add_pre, edit.add_suf))
     }
 
     /// Remap caches/selection after one basename changes on `side`.
-    fn remap_after_rename(&mut self, side: FileSide, old_name: &str, new_name: &str, new_path: &Path) {
+    fn remap_after_rename(
+        &mut self,
+        side: FileSide,
+        old_name: &str,
+        new_name: &str,
+        new_path: &Path,
+    ) {
         let old_key = Self::preview_key(side, old_name);
         let new_key = Self::preview_key(side, new_name);
         if let Some(mut entry) = self.preview_cache.remove(&old_key) {
@@ -5222,11 +5218,7 @@ impl GigaMuxApp {
             FileSide::Input => self.prefs.input_dir.clone(),
             FileSide::Output => self.prefs.output_dir.clone(),
         };
-        let pairs: Vec<(String, String)> = pairs
-            .iter()
-            .filter(|(a, b)| a != b)
-            .cloned()
-            .collect();
+        let pairs: Vec<(String, String)> = pairs.iter().filter(|(a, b)| a != b).cloned().collect();
         if pairs.is_empty() {
             return Ok(Vec::new());
         }
@@ -5356,10 +5348,7 @@ impl GigaMuxApp {
                             pairs.push((old.clone(), new_name));
                         }
                         Err(e) => {
-                            self.alert_error(
-                                "Rename",
-                                format!("rename pattern failed: {e}"),
-                            );
+                            self.alert_error("Rename", format!("rename pattern failed: {e}"));
                             return;
                         }
                     }
@@ -5602,7 +5591,11 @@ impl GigaMuxApp {
         // The virtualized list paints `input_files` / `output_files`; waiting for the async scan left deleted rows on screen until F5.
         self.drop_listed_file(side, name);
         self.request_refresh_lists();
-        if self.active.as_ref().is_some_and(|(s, n)| *s == side && n == name) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(s, n)| *s == side && n == name)
+        {
             if let Some(n) = self
                 .names_for(side)
                 .into_iter()
@@ -5786,10 +5779,7 @@ impl GigaMuxApp {
                         }
                     }
                     Err(e) => {
-                        self.alert_error(
-                            "History",
-                            format!("rename undo/redo failed: {e}"),
-                        );
+                        self.alert_error("History", format!("rename undo/redo failed: {e}"));
                     }
                 }
                 self.history_nav_start_next_batch();
@@ -5897,10 +5887,7 @@ impl GigaMuxApp {
                     self.after_one_deleted(side, &name);
                 }
                 Err(e) => {
-                    self.alert_error(
-                        "History",
-                        format!("redo delete failed ({name}): {e}"),
-                    );
+                    self.alert_error("History", format!("redo delete failed ({name}): {e}"));
                 }
             },
         }
@@ -5930,10 +5917,7 @@ impl GigaMuxApp {
                     self.after_one_deleted(side, name);
                 }
                 Err(e) => {
-                    self.alert_error(
-                        "Delete",
-                        format!("permanent delete failed ({name}): {e}"),
-                    );
+                    self.alert_error("Delete", format!("permanent delete failed ({name}): {e}"));
                     self.after_one_deleted(side, name);
                 }
             }
@@ -6213,10 +6197,7 @@ impl GigaMuxApp {
             return;
         }
         if !self.folders_configured() {
-            self.alert_error(
-                "Check",
-                "set both input and output folders before Check",
-            );
+            self.alert_error("Check", "set both input and output folders before Check");
             return;
         }
         let input = self.prefs.input_dir.clone();
@@ -6228,7 +6209,11 @@ impl GigaMuxApp {
         self.job = Some(JobKind::Check);
         self.event_rx = Some(rx);
         if let Some(ref stems) = only_stems {
-            self.push_session(format!("Check started (selection: {} stem{})…", stems.len(), if stems.len() == 1 { "" } else { "s" }));
+            self.push_session(format!(
+                "Check started (selection: {} stem{})…",
+                stems.len(),
+                if stems.len() == 1 { "" } else { "s" }
+            ));
         } else {
             self.push_session("Check started…");
         }
@@ -6308,10 +6293,7 @@ impl GigaMuxApp {
             return;
         }
         if !self.folders_configured() {
-            self.alert_error(
-                "VMAF",
-                "set both input and output folders before VMAF",
-            );
+            self.alert_error("VMAF", "set both input and output folders before VMAF");
             return;
         }
         self.import_vmaf_sidecars_from_output();
@@ -6440,9 +6422,7 @@ impl GigaMuxApp {
         if idle_ms < self.last_system_idle_ms && !self.ffmpeg_suspended {
             if ffmpeg_idle_pause::suspend_process_tree(pid) {
                 self.ffmpeg_suspended = true;
-                self.note_session_ui(
-                    "ffmpeg paused (user activity) — resumes after 1 s idle",
-                );
+                self.note_session_ui("ffmpeg paused (user activity) — resumes after 1 s idle");
             }
         }
         self.last_system_idle_ms = idle_ms;
@@ -6551,10 +6531,7 @@ impl GigaMuxApp {
                 let _ = tx.send(AppEvent::VmafDone(Ok(VmafReport::default())));
                 return;
             }
-            send_log(format!(
-                "auto VMAF: scoring {} pair(s)…",
-                allow.len()
-            ));
+            send_log(format!("auto VMAF: scoring {} pair(s)…", allow.len()));
             let result = run_vmaf(
                 &input,
                 &output,
@@ -6684,8 +6661,7 @@ impl GigaMuxApp {
                     skipped,
                     failed,
                 }) => {
-                    let summary =
-                        format!("finished — ok={ok} skipped={skipped} failed={failed}");
+                    let summary = format!("finished — ok={ok} skipped={skipped} failed={failed}");
                     self.note_session_ui(summary.clone());
                     if failed > 0 {
                         self.show_alert("Encode", summary);
@@ -6770,8 +6746,7 @@ impl GigaMuxApp {
                         }
                     }
                     VmafEvent::Finished { ok, failed } => {
-                        let summary =
-                            format!("VMAF finished — scored={ok} failed={failed}");
+                        let summary = format!("VMAF finished — scored={ok} failed={failed}");
                         self.note_session_ui(summary.clone());
                         if failed > 0 && !auto_pass {
                             self.show_alert("VMAF", summary);
@@ -6814,11 +6789,7 @@ impl GigaMuxApp {
                         live_texture: None,
                     });
                 }
-                AppEvent::FarmSubmit(FarmSubmitEvent::Item {
-                    index,
-                    total,
-                    name,
-                }) => {
+                AppEvent::FarmSubmit(FarmSubmitEvent::Item { index, total, name }) => {
                     if let Some(p) = &mut self.encode_progress {
                         p.file_index = index;
                         p.file_total = total;
@@ -7073,10 +7044,7 @@ impl GigaMuxApp {
     fn apply_check_report(&mut self, report: CheckReport) {
         self.log_show_session = true;
         if report.ok() {
-            self.push_session(format!(
-                "check ok — {} pair(s), no issues",
-                report.ok_pairs
-            ));
+            self.push_session(format!("check ok — {} pair(s), no issues", report.ok_pairs));
             self.pending_check = None;
             return;
         }
@@ -7157,21 +7125,26 @@ impl GigaMuxApp {
                     let redo_label = if self.undo_history.cursor < self.undo_history.steps.len() {
                         format!(
                             "Redo {}",
-                            self.undo_history
-                                .label_at(self.undo_history.cursor + 1)
+                            self.undo_history.label_at(self.undo_history.cursor + 1)
                         )
                     } else {
                         "Redo".into()
                     };
                     if ui
-                        .add_enabled(can_undo, egui::Button::new(undo_label).shortcut_text(undo_sc))
+                        .add_enabled(
+                            can_undo,
+                            egui::Button::new(undo_label).shortcut_text(undo_sc),
+                        )
                         .clicked()
                     {
                         ui.close();
                         self.undo_last_delete();
                     }
                     if ui
-                        .add_enabled(can_redo, egui::Button::new(redo_label).shortcut_text(redo_sc))
+                        .add_enabled(
+                            can_redo,
+                            egui::Button::new(redo_label).shortcut_text(redo_sc),
+                        )
                         .clicked()
                     {
                         ui.close();
@@ -7192,10 +7165,7 @@ impl GigaMuxApp {
                                     ui.add_space(14.0);
                                 }
                                 let enabled = idle && !is_here;
-                                if ui
-                                    .add_enabled(enabled, egui::Button::new(label))
-                                    .clicked()
-                                {
+                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                                     ui.close();
                                     self.history_jump(pos);
                                 }
@@ -7304,7 +7274,9 @@ impl GigaMuxApp {
                 .unwrap_or_default();
             let key = Self::preview_key(FileSide::Input, &name);
             let entry = self.preview_cache.get(&key);
-            let Some(summary) = entry.and_then(|e| e.summary.as_ref()).and_then(|r| r.as_ref().ok())
+            let Some(summary) = entry
+                .and_then(|e| e.summary.as_ref())
+                .and_then(|r| r.as_ref().ok())
             else {
                 continue;
             };
@@ -7330,7 +7302,9 @@ impl GigaMuxApp {
                 .unwrap_or_default();
             let key = Self::preview_key(FileSide::Input, &name);
             let entry = self.preview_cache.get(&key);
-            let Some(summary) = entry.and_then(|e| e.summary.as_ref()).and_then(|r| r.as_ref().ok())
+            let Some(summary) = entry
+                .and_then(|e| e.summary.as_ref())
+                .and_then(|r| r.as_ref().ok())
             else {
                 continue;
             };
@@ -7363,7 +7337,10 @@ impl GigaMuxApp {
                 AudioEncode::Opus => "Opus",
                 AudioEncode::Copy => continue,
             };
-            return Some(format!("{src} will be recoded to {dest} for {}", cont.label()));
+            return Some(format!(
+                "{src} will be recoded to {dest} for {}",
+                cont.label()
+            ));
         }
         None
     }
@@ -7861,10 +7838,7 @@ impl GigaMuxApp {
                     ui.separator();
                 }
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Folder unreachable (share offline?).")
-                            .weak(),
-                    );
+                    ui.label(egui::RichText::new("Folder unreachable (share offline?).").weak());
                     if ui.small_button("Retry scan").clicked() {
                         self.request_refresh_lists();
                     }
@@ -7911,15 +7885,17 @@ impl GigaMuxApp {
                             let salt = format!("out_list_t{}", batch.index() + 1);
                             let default_open = !multi || i == 0;
                             let id = Self::out_test_slot_id(*batch);
-                            let state = egui::collapsing_header::CollapsingState::load_with_default_open(
-                                ui.ctx(),
-                                id,
-                                default_open,
-                            );
+                            let state =
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    id,
+                                    default_open,
+                                );
                             let (toggle, header_ir, _body) = state
                                 .show_header(ui, |ui| {
-                                    ui.strong(batch.label())
-                                        .on_hover_text("Shift+click caret: expand/collapse all target slots");
+                                    ui.strong(batch.label()).on_hover_text(
+                                        "Shift+click caret: expand/collapse all target slots",
+                                    );
                                 })
                                 .body(|ui| {
                                     self.ui_slot_targets(ui, *batch, batch.label());
@@ -7936,18 +7912,12 @@ impl GigaMuxApp {
                                 });
                             // Shift+caret: apply this slot's new open state to every active test slot.
                             if toggle.clicked() && ui.input(|i| i.modifiers.shift) {
-                                let open = egui::collapsing_header::CollapsingState::load(
-                                    ui.ctx(),
-                                    id,
-                                )
-                                .map(|s| s.is_open())
-                                .unwrap_or(true);
+                                let open =
+                                    egui::collapsing_header::CollapsingState::load(ui.ctx(), id)
+                                        .map(|s| s.is_open())
+                                        .unwrap_or(true);
                                 for b in &batches {
-                                    set_collapsing_open(
-                                        ui.ctx(),
-                                        Self::out_test_slot_id(*b),
-                                        open,
-                                    );
+                                    set_collapsing_open(ui.ctx(), Self::out_test_slot_id(*b), open);
                                 }
                                 ui.ctx().request_repaint();
                             }
@@ -8564,7 +8534,6 @@ impl GigaMuxApp {
             });
     }
 
-
     fn ui_center(&mut self, ui: &mut egui::Ui) {
         // Bottom-up: action stack hugs a fixed gap above the log; preview fills whatever remains.
         // (Central panel already ends at the log / progress strip, so this tracks log height for free.)
@@ -9050,11 +9019,9 @@ impl GigaMuxApp {
                         pix_fmt_chip(ui, &c);
                     }
                     if bitrates_ready {
-                        if let Some(r) = rate_mode_chip_tag(
-                            s.avg_video_kbps,
-                            s.peak_video_kbps,
-                            s.duration_s,
-                        ) {
+                        if let Some(r) =
+                            rate_mode_chip_tag(s.avg_video_kbps, s.peak_video_kbps, s.duration_s)
+                        {
                             rate_mode_chip(ui, r);
                         }
                     }
@@ -9095,11 +9062,7 @@ impl GigaMuxApp {
                 );
                 row(ui, "Length", &format_length(s.duration_s));
                 row(ui, "mtime", &format_mtime(s.mtime_unix));
-                row(
-                    ui,
-                    "Encoder",
-                    s.encoder.as_deref().unwrap_or("—"),
-                );
+                row(ui, "Encoder", s.encoder.as_deref().unwrap_or("—"));
                 // Skip when Encoder already names OBS Studio; tags row would only repeat that.
                 let encoder_names_obs = s
                     .encoder
@@ -9187,39 +9150,37 @@ impl GigaMuxApp {
         }
         let mut close = false;
         ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
-                // Esc or title-bar X dismisses and persists.
-                if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested())
-                {
-                    close = true;
-                }
-                egui::Panel::bottom("settings_bottom")
-                    .resizable(false)
-                    .show_separator_line(true)
-                    .show(ui, |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
-                                close = true;
-                            }
-                        });
+            // Esc or title-bar X dismisses and persists.
+            if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested()) {
+                close = true;
+            }
+            egui::Panel::bottom("settings_bottom")
+                .resizable(false)
+                .show_separator_line(true)
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
                     });
-                egui::Panel::left("settings_tabs")
-                    .exact_size(140.0)
-                    .resizable(false)
-                    .show_separator_line(true)
-                    .show(ui, |ui| {
-                        ui.add_space(8.0);
-                        ui.selectable_value(&mut self.settings_tab, SettingsTab::Encode, "Encode");
-                        ui.selectable_value(&mut self.settings_tab, SettingsTab::Files, "Files");
-                    });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    ui.add_space(6.0);
-                    match self.settings_tab {
-                        SettingsTab::Encode => self.ui_settings_encode(ui),
-                        SettingsTab::Files => self.ui_settings_files(ui),
-                    }
                 });
-            },
-        );
+            egui::Panel::left("settings_tabs")
+                .exact_size(140.0)
+                .resizable(false)
+                .show_separator_line(true)
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Encode, "Encode");
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Files, "Files");
+                });
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.add_space(6.0);
+                match self.settings_tab {
+                    SettingsTab::Encode => self.ui_settings_encode(ui),
+                    SettingsTab::Files => self.ui_settings_files(ui),
+                }
+            });
+        });
         if raise {
             ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Focus);
         }
@@ -9243,12 +9204,14 @@ impl GigaMuxApp {
                 .show(ui, |ui| {
                     for (i, batch) in batches.iter().enumerate() {
                         let default_open = !multi || i == 0;
-                        let id = egui::Id::unique(("gigamux_settings_test_slot", batch.index() as u8));
-                        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
-                            ui.ctx(),
-                            id,
-                            default_open,
-                        );
+                        let id =
+                            egui::Id::unique(("gigamux_settings_test_slot", batch.index() as u8));
+                        let state =
+                            egui::collapsing_header::CollapsingState::load_with_default_open(
+                                ui.ctx(),
+                                id,
+                                default_open,
+                            );
                         let (toggle, _, _) = state
                             .show_header(ui, |ui| {
                                 ui.strong(batch.label()).on_hover_text(
@@ -9296,7 +9259,11 @@ impl GigaMuxApp {
                     parts.join(" · ")
                 }
             };
-            ui.label(egui::RichText::new(format!("Detected: {detected}")).weak().small());
+            ui.label(
+                egui::RichText::new(format!("Detected: {detected}"))
+                    .weak()
+                    .small(),
+            );
             if ui
                 .small_button("Refresh")
                 .on_hover_text("Re-probe NVENC / QSV (not cached to disk)")
@@ -10155,11 +10122,8 @@ impl GigaMuxApp {
                 let rgba = img.to_rgba8();
                 let size = [rgba.width() as usize, rgba.height() as usize];
                 let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                self.farm_logo_tex = Some(ctx.load_texture(
-                    "flamenco_logo",
-                    color,
-                    egui::TextureOptions::LINEAR,
-                ));
+                self.farm_logo_tex =
+                    Some(ctx.load_texture("flamenco_logo", color, egui::TextureOptions::LINEAR));
             }
         }
         self.farm_logo_tex.clone()
@@ -11014,8 +10978,7 @@ impl GigaMuxApp {
 
 /// Persist open/closed for a collapsing header (used by Shift+caret recursive expand).
 fn set_collapsing_open(ctx: &egui::Context, id: egui::Id, open: bool) {
-    let mut st =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
+    let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, open);
     st.set_open(open);
     st.store(ctx);
 }
@@ -11092,12 +11055,7 @@ fn tag_chip(ui: &mut egui::Ui, label: &str, bg: egui::Color32, fg: egui::Color32
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(label)
-                    .monospace()
-                    .size(12.0)
-                    .color(fg),
-            );
+            ui.label(egui::RichText::new(label).monospace().size(12.0).color(fg));
         });
 }
 
@@ -11121,13 +11079,8 @@ fn select_tag_chip(
         .show(ui, |ui| {
             ui.add_enabled(
                 enabled,
-                egui::Label::new(
-                    egui::RichText::new(label)
-                        .monospace()
-                        .size(12.0)
-                        .color(fg),
-                )
-                .sense(sense),
+                egui::Label::new(egui::RichText::new(label).monospace().size(12.0).color(fg))
+                    .sense(sense),
             )
         });
     enabled && inner.inner.clicked()
@@ -11275,11 +11228,8 @@ fn farm_logo_button(
         } else {
             job_count.to_string()
         };
-        let galley = painter.layout_no_wrap(
-            label,
-            egui::FontId::proportional(8.0),
-            egui::Color32::WHITE,
-        );
+        let galley =
+            painter.layout_no_wrap(label, egui::FontId::proportional(8.0), egui::Color32::WHITE);
         let br = egui::Rect::from_min_size(
             rect.right_top() + egui::vec2(-galley.size().x - 5.0, 2.0),
             galley.size() + egui::vec2(4.0, 1.0),
@@ -11303,14 +11253,8 @@ fn copy_icon_button(ui: &mut egui::Ui) -> egui::Response {
     let stroke = egui::Stroke::new(1.2, visuals.fg_stroke.color);
     let painter = ui.painter();
     // Back square (offset up-right) then front square (down-left) — classic copy glyph.
-    let back = egui::Rect::from_min_size(
-        rect.min + egui::vec2(5.0, 2.5),
-        egui::vec2(9.0, 9.0),
-    );
-    let front = egui::Rect::from_min_size(
-        rect.min + egui::vec2(2.5, 5.5),
-        egui::vec2(9.0, 9.0),
-    );
+    let back = egui::Rect::from_min_size(rect.min + egui::vec2(5.0, 2.5), egui::vec2(9.0, 9.0));
+    let front = egui::Rect::from_min_size(rect.min + egui::vec2(2.5, 5.5), egui::vec2(9.0, 9.0));
     if response.hovered() || response.highlighted() {
         painter.rect_filled(rect, 3.0, visuals.weak_bg_fill);
     }
@@ -11454,12 +11398,7 @@ fn normalize_log_newlines(text: &str) -> String {
 const FARM_LOG_TASK_CAP: usize = 512 * 1024;
 
 /// Store/replace a task's full Manager log (sections concatenate in task order).
-fn merge_farm_task_logtail(
-    job: &mut FarmSessionJob,
-    task_id: &str,
-    task_name: &str,
-    body: &str,
-) {
+fn merge_farm_task_logtail(job: &mut FarmSessionJob, task_id: &str, task_name: &str, body: &str) {
     if !job.log_task_order.iter().any(|(id, _)| id == task_id) {
         job.log_task_order
             .push((task_id.to_string(), task_name.to_string()));
@@ -11503,11 +11442,7 @@ fn rebuild_farm_merged_log(job: &FarmSessionJob) -> String {
 }
 
 /// Colored monospace galley for the log TextEdit layouter.
-fn layout_log_text(
-    ui: &egui::Ui,
-    text: &str,
-    wrap_width: f32,
-) -> std::sync::Arc<egui::Galley> {
+fn layout_log_text(ui: &egui::Ui, text: &str, wrap_width: f32) -> std::sync::Arc<egui::Galley> {
     use egui::text::{LayoutJob, TextFormat};
     let font_id = egui::TextStyle::Monospace.resolve(ui.style());
     let mut job = LayoutJob::default();
@@ -11569,10 +11504,7 @@ fn log_line_color(line: &str) -> egui::Color32 {
     } else if lower.starts_with("staged helper") {
         // Staged Flamenco helper is a healthy build status, not a warning.
         egui::Color32::from_rgb(90, 200, 120)
-    } else if lower.starts_with("warn")
-        || lower.contains("skip")
-        || lower.contains("cancel")
-    {
+    } else if lower.starts_with("warn") || lower.contains("skip") || lower.contains("cancel") {
         // WARN (codec mismatch / orphan output) before the generic "missing" → red path.
         egui::Color32::from_rgb(220, 180, 60)
     } else if lower.contains("issue")
@@ -11607,8 +11539,7 @@ fn log_line_color(line: &str) -> egui::Color32 {
 /// True when farm encode for this input would use HW opaque (not alpha / not CPU).
 fn farm_path_is_hw_opaque(input: &Path, slot: &EncodeSlot) -> bool {
     let Ok(info) = file_info(input) else {
-        return slot.use_hardware
-            && (slot.opaque_video.is_nvenc() || slot.opaque_video.is_qsv());
+        return slot.use_hardware && (slot.opaque_video.is_nvenc() || slot.opaque_video.is_qsv());
     };
     if video_has_alpha(&info) {
         return false;
@@ -11930,22 +11861,21 @@ impl GigaMuxApp {
         clicked: &str,
         clicked_path: &Path,
     ) -> Result<(), String> {
-        let paths: Vec<PathBuf> =
-            if self.is_selected(side, clicked) && self.selected.len() > 1 {
-                let dir = match side {
-                    FileSide::Input => self.prefs.input_dir.clone(),
-                    FileSide::Output => self.prefs.output_dir.clone(),
-                };
-                self.selected_names_ordered()
-                    .into_iter()
-                    .map(|n| dir.join(n))
-                    .collect()
-            } else {
-                if !self.is_selected(side, clicked) {
-                    self.select_file(side, clicked.to_string());
-                }
-                vec![clicked_path.to_path_buf()]
+        let paths: Vec<PathBuf> = if self.is_selected(side, clicked) && self.selected.len() > 1 {
+            let dir = match side {
+                FileSide::Input => self.prefs.input_dir.clone(),
+                FileSide::Output => self.prefs.output_dir.clone(),
             };
+            self.selected_names_ordered()
+                .into_iter()
+                .map(|n| dir.join(n))
+                .collect()
+        } else {
+            if !self.is_selected(side, clicked) {
+                self.select_file(side, clicked.to_string());
+            }
+            vec![clicked_path.to_path_buf()]
+        };
         reveal_paths_in_os(&paths)
     }
 }
@@ -11996,9 +11926,7 @@ fn open_path_in_os(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let path = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf());
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         #[cfg(target_os = "macos")]
         {
             Command::new("open")
@@ -12052,9 +11980,7 @@ fn reveal_paths_in_os(paths: &[PathBuf]) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let path = paths[0]
-            .canonicalize()
-            .unwrap_or_else(|_| paths[0].clone());
+        let path = paths[0].canonicalize().unwrap_or_else(|_| paths[0].clone());
         #[cfg(target_os = "macos")]
         {
             // Finder `open -R` is single-item; reveal the primary and leave multi for Windows Shell.
@@ -12153,7 +12079,10 @@ fn reveal_many_in_os_windows(folder: &Path, files: &[PathBuf]) -> Result<(), Str
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let folder_pidl = ILCreateFromPathW(PCWSTR(folder_wide.as_ptr()));
         if folder_pidl.is_null() {
-            return Err(format!("reveal: could not resolve folder {}", folder.display()));
+            return Err(format!(
+                "reveal: could not resolve folder {}",
+                folder.display()
+            ));
         }
 
         // Absolute child PIDLs must stay alive: ILFindLastID returns a pointer into each.
