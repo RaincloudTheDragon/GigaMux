@@ -13,7 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::check::{check_chunk_file, is_chunk_filename, list_media};
+use crate::check::{check_chunk_file_frames, chunk_expect, is_chunk_filename, list_media};
 use crate::chunk::{
     choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames,
     parse_chunk_filename, CHUNK_SEEK_PAD_S,
@@ -1353,8 +1353,20 @@ fn resolve_pairs(
         let (start_frame, frame_count) = chunk_frame_range(total_frames, index, count)?;
         let duration_s = frame_count as f64 / fps;
         let out_path = output_dir.join(out_name);
-        // Same healthcheck as Check / ensure-chunk — skip incomplete mid-farm leftovers.
-        if let Err(e) = check_chunk_file(&out_path, duration_s) {
+        // Same healthcheck as Check / ensure-chunk; skip incomplete mid-farm leftovers. VFR duration and frame count come from the source slice, not frames/fps.
+        let (check_dur, check_frames) = match file_info(&meta.path)
+            .map_err(|e| e.to_string())
+            .and_then(|info| chunk_expect(&meta.path, &info, index, count))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if only_chunk.is_some() {
+                    return Err(format!("{out_name}: {e}"));
+                }
+                continue;
+            }
+        };
+        if let Err(e) = check_chunk_file_frames(&out_path, check_dur, Some(check_frames)) {
             if only_chunk.is_some() {
                 return Err(format!("{out_name}: {e}"));
             }

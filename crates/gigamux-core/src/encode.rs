@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::chunk::{
     choose_fps_f64, choose_fps_rate_str, chunk_frame_range, chunk_output_name,
-    estimate_total_frames, list_chunk_paths, parse_chunk_filename, write_ffconcat,
-    CHUNK_SEEK_PAD_S,
+    estimate_total_frames, fps_rates_agree, list_chunk_paths, parse_chunk_filename, parse_fps,
+    vfr_chunk_duration_s, vfr_pts_at, write_ffconcat, CHUNK_SEEK_PAD_S,
 };
 use crate::flamenco::{
     FarmChunkCheck, FarmCleanup, FarmFinalCheck, FarmVmafPart, FarmVmafSpec, FlamencoIntegrity,
@@ -23,8 +23,8 @@ use crate::prefs::{CeilingMode, EncodeSlot};
 use crate::probe::copy_mtime;
 use crate::probe::{
     audio_bitrate_k, audio_codec_name, file_info, require_tools, thumbnail_rgba_at,
-    video_ceiling_k, video_codec_name, video_color_meta, video_has_alpha, video_pix_fmt, RgbaThumb,
-    VideoColorMeta,
+    video_ceiling_k, video_codec_name, video_color_meta, video_has_alpha, video_packet_pts_times,
+    video_pix_fmt, RgbaThumb, VideoColorMeta,
 };
 use crate::targets::{
     audio_encode_for, delivery_pix_fmt, AlphaVideo, AudioEncode, OpaqueVideo, OutContainer,
@@ -39,6 +39,12 @@ struct ChunkTrim {
     start_frame: u64,
     frame_count: u64,
     fps: f64,
+    /// VFR input `-ss` time. None keeps the CFR `frame / fps` seek.
+    seek_s: Option<f64>,
+    /// VFR accurate post-`-i` `-ss` time.
+    start_s: Option<f64>,
+    /// VFR slice length from presentation timestamps. None keeps `frame_count / fps`.
+    dur_s: Option<f64>,
 }
 
 /// Same family as check `INPUT_EXTS` — what the batch encoder will pick up.
@@ -297,7 +303,7 @@ fn push_chunk_input(
         cmd.push("-i".into());
         cmd.push(input.to_string_lossy().into_owned());
         if tr.start_frame > 0 {
-            let start_s = tr.start_frame as f64 / tr.fps;
+            let start_s = tr.start_s.unwrap_or(tr.start_frame as f64 / tr.fps);
             cmd.extend(["-ss".into(), format!("{start_s:.6}")]);
         }
         None
@@ -305,7 +311,8 @@ fn push_chunk_input(
         let pad_frames = ((tr.fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
         let pre_frame = tr.start_frame.saturating_sub(pad_frames);
         if pre_frame > 0 {
-            cmd.extend(["-ss".into(), format!("{:.6}", pre_frame as f64 / tr.fps)]);
+            let seek_s = tr.seek_s.unwrap_or(pre_frame as f64 / tr.fps);
+            cmd.extend(["-ss".into(), format!("{seek_s:.6}")]);
         }
         cmd.push("-i".into());
         cmd.push(input.to_string_lossy().into_owned());
@@ -930,7 +937,7 @@ fn build_cmd(
     }
 
     if let Some(tr) = chunk {
-        let chunk_dur = tr.frame_count as f64 / tr.fps;
+        let chunk_dur = tr.dur_s.unwrap_or(tr.frame_count as f64 / tr.fps);
         cmd.extend([
             "-frames:v".into(),
             tr.frame_count.to_string(),
@@ -975,9 +982,11 @@ fn build_cmd(
         );
     }
 
-    // MP4: lock CFR + fps-divisible track timescale (OBS uses time_base=1/fps; Lavf default 1/16000 makes AME/Influx warn "VFR").
+    // MP4: CFR sources lock `-r` and a fps-divisible timescale. VFR sources keep their timestamps.
     if out_container == OutContainer::Mp4 {
         append_mp4_cfr_timing(&mut cmd, info, true);
+    } else if source_uses_vfr_timing(info) {
+        append_vfr_passthrough(&mut cmd);
     }
 
     if no_b_frames {
@@ -990,7 +999,7 @@ fn build_cmd(
     cmd
 }
 
-/// CFR `-r` rate string: prefer avg when r≠avg (phone VFR tags); else r. See [`choose_fps_rate_str`].
+/// Rate string for CFR `-r` / timescale: prefer avg when r≠avg; else r. See [`choose_fps_rate_str`].
 fn probe_video_fps_rate(info: &serde_json::Value) -> Option<String> {
     let v = first_video_stream(info)?;
     choose_fps_rate_str(
@@ -1026,16 +1035,125 @@ fn video_track_timescale_for_rate(rate: &str) -> Option<u32> {
     Some(n)
 }
 
-/// AME-friendly MP4 timing: always set fps-divisible `-video_track_timescale`; when `reencode`, also `-fps_mode cfr -r`.
+/// Pair duration match stays at 0.1s, same band check uses to decide that `nb_frames`/fps is not the timeline.
+const VFR_DURATION_MATCH_S: f64 = 0.1;
+
+/// True when rate tags disagree, or `nb_frames`/fps misses the stream timestamp duration by more than the pair tolerance.
+fn source_uses_vfr_timing(info: &serde_json::Value) -> bool {
+    let Some(v) = first_video_stream(info) else {
+        return false;
+    };
+    let r = v
+        .get("r_frame_rate")
+        .and_then(|x| x.as_str())
+        .and_then(parse_fps);
+    let avg = v
+        .get("avg_frame_rate")
+        .and_then(|x| x.as_str())
+        .and_then(parse_fps);
+    if let (Some(rr), Some(aa)) = (r, avg) {
+        if !fps_rates_agree(rr, aa) {
+            return true;
+        }
+    }
+    match (
+        probe_video_fps(info),
+        probe_nb_frames(info),
+        video_timestamp_duration_s(v),
+    ) {
+        (Some(fps), Some(n), Some(ts)) if fps > 0.0 => {
+            (n as f64 / fps - ts).abs() > VFR_DURATION_MATCH_S
+        }
+        _ => false,
+    }
+}
+
+/// Stream `duration` or Matroska `DURATION`; the played timestamp span.
+fn video_timestamp_duration_s(v: &serde_json::Value) -> Option<f64> {
+    if let Some(d) = v.get("duration").and_then(parse_ffprobe_duration) {
+        return Some(d);
+    }
+    v.pointer("/tags/DURATION")
+        .or_else(|| v.pointer("/tags/duration"))
+        .and_then(parse_ffprobe_duration)
+}
+
+/// Keep source presentation timestamps instead of resampling onto a constant rate.
+fn append_vfr_passthrough(cmd: &mut Vec<String>) {
+    cmd.extend(["-fps_mode".into(), "passthrough".into()]);
+}
+
+/// Packet timestamps for a VFR source. Packet count must match the chunk frame split.
+fn vfr_packet_pts(
+    path: &Path,
+    info: &serde_json::Value,
+    total_frames: u64,
+) -> Result<Option<Vec<f64>>, String> {
+    if !source_uses_vfr_timing(info) {
+        return Ok(None);
+    }
+    let pts = video_packet_pts_times(path)?;
+    if pts.len() as u64 != total_frames {
+        return Err(format!(
+            "VFR packet count {} != frame count {total_frames} ({})",
+            pts.len(),
+            path.display()
+        ));
+    }
+    Ok(Some(pts))
+}
+
+/// Frame trim, plus timestamp seek and duration when `pts` is a VFR packet list.
+fn chunk_trim_for(
+    start_frame: u64,
+    frame_count: u64,
+    fps: f64,
+    pts: Option<&[f64]>,
+    duration_s: f64,
+) -> Result<ChunkTrim, String> {
+    let mut tr = ChunkTrim {
+        start_frame,
+        frame_count,
+        fps,
+        seek_s: None,
+        start_s: None,
+        dur_s: None,
+    };
+    let Some(pts) = pts else {
+        return Ok(tr);
+    };
+    tr.dur_s = Some(
+        vfr_chunk_duration_s(pts, start_frame, frame_count, duration_s).ok_or_else(|| {
+            format!("VFR chunk span missing for frames {start_frame}+{frame_count}")
+        })?,
+    );
+    tr.start_s = vfr_pts_at(pts, start_frame);
+    let pad_frames = ((fps * CHUNK_SEEK_PAD_S).round() as u64).max(1);
+    let pre_frame = start_frame.saturating_sub(pad_frames);
+    if pre_frame > 0 {
+        tr.seek_s = vfr_pts_at(pts, pre_frame);
+    }
+    Ok(tr)
+}
+
+/// MP4 timing: CFR reencodes lock `-fps_mode cfr -r` and a fps-divisible timescale. VFR reencodes pass timestamps through and use a timescale of at least 90000.
 fn append_mp4_cfr_timing(cmd: &mut Vec<String>, info: &serde_json::Value, reencode: bool) {
     let Some(rate) = probe_video_fps_rate(info) else {
         return;
     };
-    let Some(ts) = video_track_timescale_for_rate(&rate) else {
+    let Some(mut ts) = video_track_timescale_for_rate(&rate) else {
         return;
     };
+    let vfr = source_uses_vfr_timing(info);
+    if vfr {
+        ts = ts.max(90_000);
+    }
     if reencode {
-        cmd.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), rate.clone()]);
+        if vfr {
+            append_vfr_passthrough(cmd);
+        } else {
+            cmd.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), rate.clone()]);
+        }
     }
     cmd.extend(["-video_track_timescale".into(), ts.to_string()]);
 }
@@ -1231,22 +1349,21 @@ fn parse_ffprobe_duration(v: &serde_json::Value) -> Option<f64> {
 }
 
 /// Video bitstream length for video-only farm expects (`ensure-chunk` / IVF concat).
-/// Prefers `nb_frames`/fps, then stream duration tags, not container duration (often audio-led).
+/// CFR prefers `nb_frames`/fps. VFR uses the stream timestamp duration, because frame count divided by a tagged rate is not the played length.
 fn video_stream_duration_s(info: &serde_json::Value) -> f64 {
     if let Some(v) = first_video_stream(info) {
+        if source_uses_vfr_timing(info) {
+            if let Some(d) = video_timestamp_duration_s(v) {
+                return d;
+            }
+            return format_duration_s(info);
+        }
         if let (Some(fps), Some(n)) = (probe_video_fps(info), probe_nb_frames(info)) {
             if fps > 0.0 {
                 return n as f64 / fps;
             }
         }
-        if let Some(d) = v.get("duration").and_then(parse_ffprobe_duration) {
-            return d;
-        }
-        if let Some(d) = v
-            .pointer("/tags/DURATION")
-            .or_else(|| v.pointer("/tags/duration"))
-            .and_then(parse_ffprobe_duration)
-        {
+        if let Some(d) = video_timestamp_duration_s(v) {
             return d;
         }
     }
@@ -1884,11 +2001,20 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
 
     let mut encode_argvs = Vec::with_capacity(chunks as usize);
     let mut chunk_durations_s = Vec::with_capacity(chunks as usize);
+    // Packet scan uses the source; the seekable remux is a stream copy of the same timestamps.
+    let vfr_pts = vfr_packet_pts(&req.input, &info, total_frames)?;
     // Farm workers have their own GPU indexes — never forward the submitter's `-gpu N`.
     let gpu = GpuChoice::Any;
     for i in 0..chunks {
         let (start_frame, frame_count) = chunk_frame_range(total_frames, i, chunks)?;
-        chunk_durations_s.push(frame_count as f64 / fps);
+        let trim = chunk_trim_for(
+            start_frame,
+            frame_count,
+            fps,
+            vfr_pts.as_deref(),
+            duration_s,
+        )?;
+        chunk_durations_s.push(trim.dur_s.unwrap_or(frame_count as f64 / fps));
         let mut argv = build_cmd(
             &chunk_input,
             &chunk_paths[i as usize],
@@ -1904,11 +2030,7 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
             req.slot.opaque_container,
             req.slot.alpha_video,
             req.slot.alpha_container,
-            Some(ChunkTrim {
-                start_frame,
-                frame_count,
-                fps,
-            }),
+            Some(trim),
             None,
             true,
             req.slot.no_b_frames,
@@ -2043,7 +2165,7 @@ pub fn build_farm_chunked_job(req: &FarmEncodeRequest) -> Result<FarmChunkedJob,
     }
     // Stage container = deliver when safe (MP4 gets movflags here); MKV bridge otherwise.
     append_gigamux_metadata(&mut mux_argv, stage_container, &gigamux_meta_tags);
-    // Re-stamp fps-divisible timescale on MP4 stage mux (copy path; chunks already CFR-encoded).
+    // Re-stamp MP4 track timescale on the stage mux (copy path; chunks already carry the encode timing).
     if stage_container == OutContainer::Mp4 {
         append_mp4_cfr_timing(&mut mux_argv, &info, false);
     }
@@ -2199,6 +2321,9 @@ fn build_hybrid_color_argv_impl(
     if let Some(n) = frames_v.filter(|&n| n > 0) {
         cmd.extend(["-frames:v".into(), n.to_string()]);
     }
+    if source_uses_vfr_timing(info) {
+        append_vfr_passthrough(&mut cmd);
+    }
     cmd.push(color_ivf.to_string_lossy().into_owned());
     farm_argv_never_overwrite(&mut cmd);
     cmd
@@ -2291,6 +2416,9 @@ fn build_hybrid_alpha_argv_impl(
     if let Some(n) = frames_v.filter(|&n| n > 0) {
         cmd.extend(["-frames:v".into(), n.to_string()]);
     }
+    if source_uses_vfr_timing(info) {
+        append_vfr_passthrough(&mut cmd);
+    }
     cmd.push(alpha_ivf.to_string_lossy().into_owned());
     farm_argv_never_overwrite(&mut cmd);
     cmd
@@ -2381,6 +2509,14 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
     if (alpha_chunks > 1 || color_chunks > 1) && (fps.is_none() || total_frames.is_none()) {
         return Err("cannot probe fps/frames for hybrid chunking".into());
     }
+    let vfr_pts = if alpha_chunks > 1 || color_chunks > 1 {
+        match total_frames {
+            Some(n) => vfr_packet_pts(&req.input, &info, n)?,
+            None => None,
+        }
+    } else {
+        None
+    };
 
     // Same layout as opaque chunks: planes + chunk IVFs sit next to the deliver in output_dir.
     let color_ivf = req.output_dir.join(format!("{stem}.color.ivf"));
@@ -2417,7 +2553,9 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
         let color_stem = format!("{stem}.color");
         for i in 0..color_chunks {
             let (start_frame, frame_count) = chunk_frame_range(total_frames, i, color_chunks)?;
-            let dur = frame_count as f64 / fps;
+            let trim =
+                chunk_trim_for(start_frame, frame_count, fps, vfr_pts.as_deref(), video_dur)?;
+            let dur = trim.dur_s.unwrap_or(frame_count as f64 / fps);
             chunk_durs.push(dur);
             let out = req
                 .output_dir
@@ -2428,11 +2566,7 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
                 &out,
                 bitrate_k,
                 &color_meta,
-                Some(ChunkTrim {
-                    start_frame,
-                    frame_count,
-                    fps,
-                }),
+                Some(trim),
                 Some(frame_count),
             );
             color_tasks.push(FarmHybridEncodeTask {
@@ -2480,7 +2614,9 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
         let mut chunk_durs = Vec::new();
         for i in 0..alpha_chunks {
             let (start_frame, frame_count) = chunk_frame_range(total_frames, i, alpha_chunks)?;
-            let dur = frame_count as f64 / fps;
+            let trim =
+                chunk_trim_for(start_frame, frame_count, fps, vfr_pts.as_deref(), video_dur)?;
+            let dur = trim.dur_s.unwrap_or(frame_count as f64 / fps);
             chunk_durs.push(dur);
             // Deliver stem + opaque-style chunk tag → chunk VMAF / Check discover these like webm chunks.
             let out = req
@@ -2493,11 +2629,7 @@ pub fn build_farm_hybrid_job(req: &FarmEncodeRequest) -> Result<FarmHybridJob, S
                 bitrate_k,
                 cq,
                 &color_meta,
-                Some(ChunkTrim {
-                    start_frame,
-                    frame_count,
-                    fps,
-                }),
+                Some(trim),
                 Some(frame_count),
             );
             alpha_tasks.push(FarmHybridEncodeTask {
@@ -2884,8 +3016,8 @@ mod tests {
     }
 
     #[test]
-    fn opaque_mp4_cfr_prefers_avg_when_r_disagrees() {
-        // Phone-like: r=120/1 vs avg=30/1 → CFR at 30, not 120.
+    fn opaque_mp4_vfr_passthrough_when_r_disagrees() {
+        // Phone-like: r=120/1 vs avg=30/1 → keep source timestamps, do not resample to either tag.
         let mut info = stub_hevc_aac_info(serde_json::json!({
             "major_brand": "isom",
             "compatible_brands": "isomiso2mp41",
@@ -2895,12 +3027,28 @@ mod tests {
         let argv = opaque_hevc_argv(&info);
         assert!(argv
             .windows(2)
+            .any(|w| w[0] == "-fps_mode" && w[1] == "passthrough"));
+        assert!(!argv
+            .windows(2)
             .any(|w| w[0] == "-fps_mode" && w[1] == "cfr"));
-        assert!(argv.windows(2).any(|w| w[0] == "-r" && w[1] == "30/1"));
+        assert!(!argv.iter().any(|a| a == "-r"));
         assert!(argv
             .windows(2)
-            .any(|w| w[0] == "-video_track_timescale" && w[1] == "30"));
-        assert!(!argv.windows(2).any(|w| w[0] == "-r" && w[1] == "120/1"));
+            .any(|w| w[0] == "-video_track_timescale" && w[1] == "90000"));
+    }
+
+    #[test]
+    fn vfr_video_duration_uses_stream_timestamps() {
+        let mut info = stub_hevc_aac_info(serde_json::json!({
+            "major_brand": "isom",
+            "compatible_brands": "isomiso2mp41",
+        }));
+        info["streams"][0]["r_frame_rate"] = serde_json::json!("60/1");
+        info["streams"][0]["avg_frame_rate"] = serde_json::json!("20/1");
+        info["streams"][0]["nb_frames"] = serde_json::json!("1200");
+        info["streams"][0]["duration"] = serde_json::json!("60.0");
+        assert!(source_uses_vfr_timing(&info));
+        assert!((video_stream_duration_s(&info) - 60.0).abs() < 1e-9);
     }
 
     #[test]
@@ -2977,6 +3125,9 @@ mod tests {
                 start_frame,
                 frame_count,
                 fps: 60.0,
+                seek_s: None,
+                start_s: None,
+                dur_s: None,
             }),
             None,
             true,

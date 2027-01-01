@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use crate::chunk::{
     choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames, fps_rates_agree,
-    parse_chunk_filename, parse_fps,
+    parse_chunk_filename, parse_fps, vfr_chunk_duration_s,
 };
-use crate::probe::{file_info, video_has_alpha};
+use crate::probe::{file_info, video_has_alpha, video_packet_pts_times};
 use crate::targets::{pair_stem, OutputTargets, TestBatch};
 
 /// Containers accepted as encode *inputs* (probe + list). Keep broad — disk wins over allowlist nostalgia.
@@ -82,9 +82,8 @@ pub fn check_pair_stem(name: &str) -> String {
 }
 
 /// Absolute duration slack for farm chunk expects (frame-split rounding).
-/// Keep small: ±0.25s let stale IVF chunks (off by one frame) pass reuse and break concat/remux.
+/// Keep small: a 2% band let stale CFR leftovers pass a VFR timestamp expect and get reused.
 const CHUNK_DUR_SLACK_S: f64 = 0.05;
-const CHUNK_DUR_SLACK_FRAC: f64 = 0.02;
 /// Allowed |got − expect| frame count when both sides are known (stale chunk reuse guard).
 /// Zero: a single extra frame per chunk survived ±50ms duration slack and broke IVF concat.
 const CHUNK_FRAME_SLACK: u64 = 0;
@@ -152,8 +151,9 @@ pub fn ensure_chunk_file(
     if path.is_file() {
         remove_chunk_stub(path, "ensure-chunk")?;
     }
+    let expect_frames = frames_v_from_argv(ffmpeg_argv);
     if path.is_file() {
-        match check_chunk_file(path, expect_dur_s) {
+        match check_chunk_file_frames(path, expect_dur_s, expect_frames) {
             Ok(()) => return Ok(()), // reuse existing good chunk
             Err(e) => {
                 // Bad leftover — remove so `-y` encode is unambiguous on odd filesystems.
@@ -196,7 +196,7 @@ pub fn ensure_chunk_file(
             status.code()
         ));
     }
-    check_chunk_file(path, expect_dur_s)
+    check_chunk_file_frames(path, expect_dur_s, expect_frames)
 }
 
 /// Same-volume promote: healthcheck `src`, rename to `dst` (no bitstream rewrite).
@@ -297,9 +297,19 @@ pub fn ensure_out_file(
 /// Healthcheck one farm chunk / ensure-out file against expected **video** duration.
 ///
 /// Uses video-stream duration (not container/format) so A/V delivers with longer audio do not fail.
-/// When `nb_frames` is present, also rejects stale chunks whose frame count disagrees with expect×fps.
-/// **Shortfall** (`got < expect`) for duration (last chunk) and frames (any ensure-out): corrupt OBS HEVC tails (`Invalid NAL unit size` / decode errors) often EOF early, e.g. expect 94s got 90.3s. Surplus still fails.
+/// When `nb_frames` is present and `expect_dur * fps` is a whole CFR count, also rejects a stale frame count. Duration-only callers (ensure-out, promote) keep that path; slice checks should pass the source frame count via [`check_chunk_file_frames`].
+/// **Shortfall** (`got < expect`) for duration (last chunk) and frames: corrupt OBS HEVC tails (`Invalid NAL unit size` / decode errors) often EOF early, e.g. expect 94s got 90.3s. Surplus still fails. A known slice count allows that frame shortfall only on the last chunk.
 pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
+    check_chunk_file_frames(path, expect_dur_s, None)
+}
+
+/// Same as [`check_chunk_file`], plus the source slice frame count when the caller knows it.
+/// A VFR timestamp expect is not `frames / fps`, so the slice count is the frame authority.
+pub fn check_chunk_file_frames(
+    path: &Path,
+    expect_dur_s: f64,
+    expect_frames: Option<u64>,
+) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("chunk missing: {}", path.display()));
     }
@@ -321,15 +331,20 @@ pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
     let measured = video_stream_duration(&info)
         .or_else(|| format_duration(&info))
         .ok_or_else(|| format!("chunk missing duration: {}", path.display()))?;
-    let slack = CHUNK_DUR_SLACK_S.max(expect_dur_s * CHUNK_DUR_SLACK_FRAC);
+    let slack = CHUNK_DUR_SLACK_S;
     let last_chunk = path
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(parse_chunk_filename)
         .is_some_and(|(_, idx, count, _)| count > 0 && idx + 1 == count);
+    let got_frames = stream_nb_frames(video);
+    let frames_short = match (expect_frames, got_frames) {
+        (Some(expect_n), Some(got_n)) => got_n < expect_n,
+        _ => true,
+    };
     if (measured - expect_dur_s).abs() > slack {
-        // Last slice only: NAL/EOF can end seconds early; mid-chunks must stay tight.
-        if last_chunk && duration_shortfall_ok(measured, expect_dur_s, slack) {
+        // Last slice only: NAL/EOF can end seconds early, and only when frames are short too. A full frame count with a short timeline is a stale leftover.
+        if last_chunk && frames_short && duration_shortfall_ok(measured, expect_dur_s, slack) {
             eprintln!(
                 "check-chunk: last-chunk duration shortfall ok (expect {expect_dur_s:.3}s, got {measured:.3}s; likely NAL/EOF tail) ({})",
                 path.display()
@@ -341,25 +356,30 @@ pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
             ));
         }
     }
-    // Frame-accurate guard: one-frame stale IVFs pass a 50ms duration slack but break concat/remux. VFR timestamp duration already decided the chunk, and frame count is not a constant-fps length.
-    if !video_uses_timestamp_duration(&info) {
-        if let (Some(fps), Some(got_frames)) = (probe_video_fps(&info), stream_nb_frames(video)) {
-            if fps > 0.0 {
-                let expect_frames = (expect_dur_s * fps).round().max(1.0) as u64;
-                let delta = expect_frames.abs_diff(got_frames);
-                if delta > CHUNK_FRAME_SLACK {
-                    // Shortfall after duration OK (or last-chunk duration shortfall above) → NAL/EOF tail.
-                    if frame_shortfall_ok(got_frames, expect_frames) {
-                        eprintln!(
-                        "check-chunk: frame shortfall ok (expect ~{expect_frames}, got {got_frames}; likely NAL/EOF tail) ({})",
+    // Prefer the source slice count. `expect_dur * fps` is only valid when that product is a whole CFR frame count.
+    if let Some(got_n) = got_frames {
+        let expect_n = expect_frames.or_else(|| {
+            if video_uses_timestamp_duration(&info) {
+                return None;
+            }
+            let fps = probe_video_fps(&info)?;
+            cfr_expect_frames(expect_dur_s, fps)
+        });
+        if let Some(expect_n) = expect_n {
+            let delta = expect_n.abs_diff(got_n);
+            if delta > CHUNK_FRAME_SLACK {
+                let shortfall_ok =
+                    frame_shortfall_ok(got_n, expect_n) && (expect_frames.is_none() || last_chunk);
+                if shortfall_ok {
+                    eprintln!(
+                        "check-chunk: frame shortfall ok (expect ~{expect_n}, got {got_n}; likely NAL/EOF tail) ({})",
                         path.display()
                     );
-                    } else {
-                        return Err(format!(
-                        "chunk frame count mismatch: expect ~{expect_frames} frames ({expect_dur_s:.3}s×{fps:.3}fps), got {got_frames} ({})",
+                } else {
+                    return Err(format!(
+                        "chunk frame count mismatch: expect ~{expect_n} frames, got {got_n} ({})",
                         path.display()
                     ));
-                    }
                 }
             }
         }
@@ -398,6 +418,26 @@ pub fn check_chunk_file(path: &Path, expect_dur_s: f64) -> Result<(), String> {
 /// Frame shortfall: corrupt HEVC tail EOF, not surplus/wrong slice.
 fn frame_shortfall_ok(got_frames: u64, expect_frames: u64) -> bool {
     got_frames < expect_frames
+}
+
+/// `-frames:v` from a chunk encode argv. None when the command is not a frame-bounded slice.
+fn frames_v_from_argv(argv: &[String]) -> Option<u64> {
+    argv.windows(2).find_map(|w| {
+        (w[0] == "-frames:v")
+            .then(|| w[1].parse().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+    })
+}
+
+/// Whole frame count implied by a CFR expect. None when `expect_dur * fps` is not an integer frame count, which is the VFR timestamp-span case.
+fn cfr_expect_frames(expect_dur_s: f64, fps: f64) -> Option<u64> {
+    if fps <= 0.0 || expect_dur_s <= 0.0 {
+        return None;
+    }
+    let raw = expect_dur_s * fps;
+    let rounded = raw.round();
+    ((raw - rounded).abs() <= 0.05 && rounded >= 1.0).then_some(rounded as u64)
 }
 
 /// Last-chunk duration shortfall within the input-tail window (NAL death), not a truncated mid-encode.
@@ -686,15 +726,44 @@ fn probe_nb_frames(info: &Value) -> Option<u64> {
         .filter(|&n| n > 0)
 }
 
-/// Expected chunk duration from source probe + `{index,count}` (same split as farm encode).
-pub fn chunk_expect_dur_s(info: &Value, index: u32, count: u32) -> Result<f64, String> {
+/// Source slice frame count and duration for `{index,count}` (same split as farm encode). VFR duration is the source packet timestamp span.
+pub fn chunk_expect(
+    path: &Path,
+    info: &Value,
+    index: u32,
+    count: u32,
+) -> Result<(f64, u64), String> {
     let fps =
         probe_video_fps(info).ok_or_else(|| "cannot probe fps for chunk check".to_string())?;
     let duration_s = video_stream_duration(info).unwrap_or(0.0);
     let total = estimate_total_frames(duration_s, fps, probe_nb_frames(info))
         .ok_or_else(|| "cannot estimate frames for chunk check".to_string())?;
-    let (_, frame_count) = chunk_frame_range(total, index, count)?;
-    Ok(frame_count as f64 / fps)
+    let (start_frame, frame_count) = chunk_frame_range(total, index, count)?;
+    let dur = if video_uses_timestamp_duration(info) {
+        let pts = video_packet_pts_times(path)?;
+        if pts.len() as u64 != total {
+            return Err(format!(
+                "VFR packet count {} != frame count {total} ({})",
+                pts.len(),
+                path.display()
+            ));
+        }
+        vfr_chunk_duration_s(&pts, start_frame, frame_count, duration_s)
+            .ok_or_else(|| format!("VFR chunk span missing for {index}/{count}"))?
+    } else {
+        frame_count as f64 / fps
+    };
+    Ok((dur, frame_count))
+}
+
+/// Expected chunk duration from source probe + `{index,count}` (same split as farm encode). VFR uses the source packet timestamp span.
+pub fn chunk_expect_dur_s(
+    path: &Path,
+    info: &Value,
+    index: u32,
+    count: u32,
+) -> Result<f64, String> {
+    chunk_expect(path, info, index, count).map(|(dur, _)| dur)
 }
 
 fn implied_bitrate_bps(info: &Value) -> Option<f64> {
@@ -1406,7 +1475,7 @@ pub fn run_check(
         }
     }
 
-    // Farm chunk leftovers: same `check_chunk_file` healthcheck as ensure-chunk (High → blocks auto VMAF).
+    // Farm chunk leftovers: same slice healthcheck as ensure-chunk (High → blocks auto VMAF).
     for outf in &output_files {
         let Some((stem, index, count, _)) = parse_chunk_filename(outf) else {
             continue;
@@ -1439,8 +1508,9 @@ pub fn run_check(
             });
             continue;
         };
-        let expect = match chunk_expect_dur_s(info, index, count) {
-            Ok(d) => d,
+        let (expect, expect_frames) = match chunk_expect(&input_dir.join(&inf), info, index, count)
+        {
+            Ok(v) => v,
             Err(e) => {
                 report.issues.push(CheckIssue {
                     input: Some(inf),
@@ -1450,7 +1520,8 @@ pub fn run_check(
                 continue;
             }
         };
-        if let Err(e) = check_chunk_file(&output_dir.join(outf), expect) {
+        if let Err(e) = check_chunk_file_frames(&output_dir.join(outf), expect, Some(expect_frames))
+        {
             report.issues.push(CheckIssue {
                 input: Some(inf),
                 output: Some(outf.clone()),
@@ -1976,11 +2047,31 @@ frame=  10649 fps=145 q=18.0 Lsize=  1KiB\n";
     #[test]
     fn last_chunk_duration_shortfall_matches_nal_tail() {
         // Typical NAL/EOF tail: expect 94.017s, got 90.300s (−3.717s within input-tail window).
-        let slack = CHUNK_DUR_SLACK_S.max(94.017 * CHUNK_DUR_SLACK_FRAC);
+        let slack = CHUNK_DUR_SLACK_S;
         assert!(duration_shortfall_ok(90.300, 94.017, slack));
         // Surplus / wrong longer slice.
         assert!(!duration_shortfall_ok(98.0, 94.017, slack));
         // Truncated too hard (beyond 25% / 30s window).
         assert!(!duration_shortfall_ok(10.0, 94.017, slack));
+    }
+
+    #[test]
+    fn frames_v_from_argv_reads_slice_count() {
+        let argv = ["ffmpeg", "-i", "in.mp4", "-frames:v", "10907", "out.mp4"]
+            .map(str::to_string)
+            .to_vec();
+        assert_eq!(frames_v_from_argv(&argv), Some(10907));
+        assert_eq!(
+            frames_v_from_argv(&["ffmpeg".into(), "-i".into(), "in.mp4".into()]),
+            None
+        );
+    }
+
+    #[test]
+    fn cfr_expect_frames_skips_vfr_timestamp_span() {
+        // Whole CFR count: 10s at 60fps.
+        assert_eq!(cfr_expect_frames(10.0, 60.0), Some(600));
+        // Timestamp span whose frame product is not an integer is the VFR case.
+        assert_eq!(cfr_expect_frames(10.02, 60.0), None);
     }
 }

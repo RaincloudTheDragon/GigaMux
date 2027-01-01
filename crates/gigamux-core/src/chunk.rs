@@ -245,6 +245,32 @@ pub fn choose_fps_f64(r: Option<&str>, avg: Option<&str>) -> Option<f64> {
     choose_fps_rate_str(r, avg).as_deref().and_then(parse_fps)
 }
 
+/// Timestamp span of frames `[start_frame, start_frame+frame_count)`. The last slice runs to `duration_s` measured from the first presentation time, so chunk lengths sum to the source timeline.
+pub fn vfr_chunk_duration_s(
+    pts: &[f64],
+    start_frame: u64,
+    frame_count: u64,
+    duration_s: f64,
+) -> Option<f64> {
+    let start = usize::try_from(start_frame).ok()?;
+    let end = start.checked_add(usize::try_from(frame_count).ok()?)?;
+    if frame_count == 0 || start >= pts.len() || end > pts.len() || duration_s <= 0.0 {
+        return None;
+    }
+    let origin = *pts.first()?;
+    if end == pts.len() {
+        let start_s = (pts[start] - origin).max(0.0);
+        return Some(duration_s - start_s).filter(|d| *d > 0.0);
+    }
+    let dur = pts[end] - pts[start];
+    (dur > 0.0).then_some(dur)
+}
+
+/// Presentation time of `frame`, or None when the packet list is short.
+pub fn vfr_pts_at(pts: &[f64], frame: u64) -> Option<f64> {
+    pts.get(usize::try_from(frame).ok()?).copied()
+}
+
 /// Ordered chunk paths for a stem.
 pub fn list_chunk_paths(output_dir: &Path, stem: &str, count: u32, ext: &str) -> Vec<PathBuf> {
     (0..count)
@@ -335,6 +361,17 @@ mod tests {
         assert!((s - 0.0).abs() < 1e-9 && (d - 30.0).abs() < 1e-9);
         let (s, d) = chunk_time_range(120.0, 3, 4).unwrap();
         assert!((s - 90.0).abs() < 1e-9 && (d - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn vfr_chunk_span_follows_timestamps_not_average_fps() {
+        // Uneven gaps: two fast frames, then a slow one. Average fps would mis-size the first slice.
+        let pts = [0.0, 0.02, 0.04, 0.20, 0.22];
+        let first = vfr_chunk_duration_s(&pts, 0, 2, 0.24).unwrap();
+        let last = vfr_chunk_duration_s(&pts, 2, 3, 0.24).unwrap();
+        assert!((first - 0.04).abs() < 1e-9);
+        assert!((last - 0.20).abs() < 1e-9);
+        assert!((first + last - 0.24).abs() < 1e-9);
     }
 
     #[test]

@@ -383,6 +383,50 @@ pub fn video_color_meta(info: &Value) -> VideoColorMeta {
     }
 }
 
+/// Sorted video packet presentation times. Packets arrive in decode order, so the list is sorted before frame indexing.
+pub fn video_packet_pts_times(path: &Path) -> Result<Vec<f64>, String> {
+    let out = crate::ffmpeg_active::command_output(
+        Command::new("ffprobe").args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "csv=p=0",
+            path.to_str()
+                .ok_or_else(|| format!("non-utf8 path: {}", path.display()))?,
+        ]),
+    )
+    .map_err(|e| format!("ffprobe packets {}: {e}", path.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffprobe packets failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut pts = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let raw = line.trim().trim_end_matches(',');
+        if raw.is_empty() || raw.eq_ignore_ascii_case("N/A") {
+            continue;
+        }
+        let t: f64 = raw
+            .parse()
+            .map_err(|_| format!("bad packet pts_time {raw} in {}", path.display()))?;
+        if t.is_finite() {
+            pts.push(t);
+        }
+    }
+    if pts.is_empty() {
+        return Err(format!("no video packet timestamps in {}", path.display()));
+    }
+    pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(pts)
+}
+
 /// Raw first-audio `codec_name` (lowercase), empty if none.
 pub fn audio_codec_name(info: &Value) -> String {
     first_audio_stream(info)
