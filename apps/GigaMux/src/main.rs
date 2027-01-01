@@ -930,6 +930,16 @@ struct CheckResultsWindow {
     issues: Vec<CheckIssue>,
     /// Indices into `issues` checked for Recycle Bin purge (must have on-disk output).
     selected: HashSet<usize>,
+    /// Per-issue paint data, including the one-time disk check for a deletable output.
+    rows: Vec<CheckIssueRow>,
+    /// Severity → category → issue indices, built once when the window opens.
+    groups: Vec<(CheckSeverity, Vec<(&'static str, Vec<usize>)>)>,
+}
+
+/// One Check results row. Built when the window opens so scrolling does not restat the share.
+struct CheckIssueRow {
+    label: String,
+    deletable: bool,
 }
 
 /// Shared fields for delete confirmation dialogs (one or many basenames).
@@ -7044,7 +7054,7 @@ impl GigaMuxApp {
     fn apply_check_report(&mut self, report: CheckReport) {
         self.log_show_session = true;
         if report.ok() {
-            self.push_session(format!("check ok — {} pair(s), no issues", report.ok_pairs));
+            self.push_session(format!("check ok: {} pair(s), no issues", report.ok_pairs));
             self.pending_check = None;
             return;
         }
@@ -7071,21 +7081,7 @@ impl GigaMuxApp {
             report.ok_pairs,
             report.issues.len()
         ));
-        // Default purge selection: High-severity deletable outputs (Low stays unchecked).
-        let out_dir = &self.prefs.output_dir;
-        let mut selected = HashSet::new();
-        for (idx, issue) in report.issues.iter().enumerate() {
-            if !issue_has_deletable_output(out_dir, issue) {
-                continue;
-            }
-            if check_issue_severity(issue) == CheckSeverity::High {
-                selected.insert(idx);
-            }
-        }
-        self.pending_check = Some(CheckResultsWindow {
-            issues: report.issues,
-            selected,
-        });
+        self.pending_check = Some(check_results_window(report.issues, &self.prefs.output_dir));
         self.check_raise = true;
     }
 
@@ -10660,7 +10656,6 @@ impl GigaMuxApp {
         let mut close = false;
         let mut purge = false;
         let mut open_log = false;
-        let out_dir = self.prefs.output_dir.clone();
 
         ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
                 if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested()) {
@@ -10716,40 +10711,11 @@ impl GigaMuxApp {
                     );
                     ui.add_space(6.0);
 
-                    // Build (severity → category → indices) without holding a long borrow.
-                    let groups: Vec<(CheckSeverity, Vec<(&'static str, Vec<usize>)>)> = {
-                        let Some(w) = self.pending_check.as_ref() else {
-                            return;
-                        };
-                        let sevs = [
-                            CheckSeverity::High,
-                            CheckSeverity::Medium,
-                            CheckSeverity::Low,
-                        ];
-                        sevs.into_iter()
-                            .filter_map(|sev| {
-                                let mut by_cat: Vec<(&'static str, Vec<usize>)> = Vec::new();
-                                for (idx, issue) in w.issues.iter().enumerate() {
-                                    if check_issue_severity(issue) != sev {
-                                        continue;
-                                    }
-                                    let cat = check_issue_category(issue);
-                                    if let Some((_, idxs)) =
-                                        by_cat.iter_mut().find(|(c, _)| *c == cat)
-                                    {
-                                        idxs.push(idx);
-                                    } else {
-                                        by_cat.push((cat, vec![idx]));
-                                    }
-                                }
-                                if by_cat.is_empty() {
-                                    None
-                                } else {
-                                    Some((sev, by_cat))
-                                }
-                            })
-                            .collect()
-                    };
+                    let groups = self
+                        .pending_check
+                        .as_ref()
+                        .map(|w| w.groups.clone())
+                        .unwrap_or_default();
 
                     // Apply a group checkbox: select/clear every deletable index in `idxs`.
                     let apply_group = |app: &mut Self, idxs: &[usize], on: bool| {
@@ -10757,7 +10723,7 @@ impl GigaMuxApp {
                             return;
                         };
                         for &idx in idxs {
-                            if issue_has_deletable_output(&out_dir, &w.issues[idx]) {
+                            if w.rows.get(idx).is_some_and(|r| r.deletable) {
                                 if on {
                                     w.selected.insert(idx);
                                 } else {
@@ -10799,7 +10765,6 @@ impl GigaMuxApp {
                                             ui,
                                             self.pending_check.as_ref(),
                                             &sev_idxs,
-                                            &out_dir,
                                         );
                                         ui.label(
                                             egui::RichText::new(header).color(color).strong(),
@@ -10819,70 +10784,11 @@ impl GigaMuxApp {
                                                     ui,
                                                     self.pending_check.as_ref(),
                                                     idxs,
-                                                    &out_dir,
                                                 );
                                                 ui.label(format!("{cat} ({})", idxs.len()));
                                             })
                                             .body(|ui| {
-                                                for &idx in idxs {
-                                                    let (row_label, deletable) = {
-                                                        let Some(w) = self.pending_check.as_ref()
-                                                        else {
-                                                            return;
-                                                        };
-                                                        let issue = &w.issues[idx];
-                                                        let pair = match (
-                                                            &issue.input,
-                                                            &issue.output,
-                                                        ) {
-                                                            (Some(i), Some(o)) => {
-                                                                format!("{i} → {o}")
-                                                            }
-                                                            (Some(i), None) => i.clone(),
-                                                            (None, Some(o)) => o.clone(),
-                                                            (None, None) => "?".into(),
-                                                        };
-                                                        let label = format!(
-                                                            "{pair}: {}",
-                                                            issue.message
-                                                        );
-                                                        let deletable =
-                                                            issue_has_deletable_output(
-                                                                &out_dir, issue,
-                                                            );
-                                                        (label, deletable)
-                                                    };
-                                                    ui.horizontal(|ui| {
-                                                        if deletable {
-                                                            let mut on = self
-                                                                .pending_check
-                                                                .as_ref()
-                                                                .map(|w| {
-                                                                    w.selected.contains(&idx)
-                                                                })
-                                                                .unwrap_or(false);
-                                                            if ui.checkbox(&mut on, "").changed()
-                                                            {
-                                                                if let Some(w) =
-                                                                    self.pending_check.as_mut()
-                                                                {
-                                                                    if on {
-                                                                        w.selected.insert(idx);
-                                                                    } else {
-                                                                        w.selected.remove(&idx);
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            ui.add_space(16.0);
-                                                        }
-                                                        ui.label(
-                                                            egui::RichText::new(row_label)
-                                                                .color(color)
-                                                                .small(),
-                                                        );
-                                                    });
-                                                }
+                                                self.ui_check_issue_rows(ui, idxs, color);
                                             });
                                             if let Some(on) = cat_toggle {
                                                 apply_group(self, idxs, on);
@@ -10974,6 +10880,70 @@ impl GigaMuxApp {
             self.pending_check = None;
         }
     }
+
+    /// Paint only the Check issue rows that intersect the viewport. Off-screen rows become spacers so hundreds of results do not build widgets every frame.
+    fn ui_check_issue_rows(&mut self, ui: &mut egui::Ui, idxs: &[usize], color: egui::Color32) {
+        let n = idxs.len();
+        if n == 0 {
+            return;
+        }
+        let row_h = ui.spacing().interact_size.y;
+        let spacing_y = ui.spacing().item_spacing.y;
+        let stride = (row_h + spacing_y).max(1.0);
+        let content_top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let first = (((clip.top() - content_top) / stride).floor() as isize - 1)
+            .clamp(0, n as isize) as usize;
+        let last = (((clip.bottom() - content_top) / stride).ceil() as isize + 1)
+            .clamp(0, n as isize) as usize;
+        let last = last.max(first);
+        if first > 0 {
+            let skip_h = first as f32 * row_h + first.saturating_sub(1) as f32 * spacing_y;
+            ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), skip_h),
+                egui::Sense::hover(),
+            );
+        }
+        for &idx in &idxs[first..last] {
+            let (label, deletable, mut on) = {
+                let Some(w) = self.pending_check.as_ref() else {
+                    return;
+                };
+                let Some(row) = w.rows.get(idx) else {
+                    continue;
+                };
+                (row.label.clone(), row.deletable, w.selected.contains(&idx))
+            };
+            ui.horizontal(|ui| {
+                ui.set_min_height(row_h);
+                if deletable {
+                    if ui.checkbox(&mut on, "").changed() {
+                        if let Some(w) = self.pending_check.as_mut() {
+                            if on {
+                                w.selected.insert(idx);
+                            } else {
+                                w.selected.remove(&idx);
+                            }
+                        }
+                    }
+                } else {
+                    ui.add_space(16.0);
+                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&label).color(color).small()).truncate(),
+                )
+                .on_hover_text(&label);
+            });
+        }
+        let rest = n.saturating_sub(last);
+        if rest > 0 {
+            let rest_h = rest as f32 * row_h + rest.saturating_sub(1) as f32 * spacing_y;
+            ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), rest_h),
+                egui::Sense::hover(),
+            );
+        }
+    }
 }
 
 /// Persist open/closed for a collapsing header (used by Shift+caret recursive expand).
@@ -10983,13 +10953,74 @@ fn set_collapsing_open(ctx: &egui::Context, id: egui::Id, open: bool) {
     st.store(ctx);
 }
 
+/// Build the Check results window once: default-select High deletable outputs, and cache labels plus the severity tree.
+fn check_results_window(issues: Vec<CheckIssue>, output_dir: &Path) -> CheckResultsWindow {
+    let mut selected = HashSet::new();
+    let mut rows = Vec::with_capacity(issues.len());
+    for (idx, issue) in issues.iter().enumerate() {
+        let deletable = issue_has_deletable_output(output_dir, issue);
+        // Default purge selection: High-severity deletable outputs (Low stays unchecked).
+        if deletable && check_issue_severity(issue) == CheckSeverity::High {
+            selected.insert(idx);
+        }
+        let pair = match (&issue.input, &issue.output) {
+            (Some(i), Some(o)) => format!("{i} → {o}"),
+            (Some(i), None) => i.clone(),
+            (None, Some(o)) => o.clone(),
+            (None, None) => "?".into(),
+        };
+        rows.push(CheckIssueRow {
+            label: format!("{pair}: {}", issue.message),
+            deletable,
+        });
+    }
+    let groups = check_issue_groups(&issues);
+    CheckResultsWindow {
+        issues,
+        selected,
+        rows,
+        groups,
+    }
+}
+
+/// Severity → category → issue indices for the Check results tree.
+fn check_issue_groups(
+    issues: &[CheckIssue],
+) -> Vec<(CheckSeverity, Vec<(&'static str, Vec<usize>)>)> {
+    [
+        CheckSeverity::High,
+        CheckSeverity::Medium,
+        CheckSeverity::Low,
+    ]
+    .into_iter()
+    .filter_map(|sev| {
+        let mut by_cat: Vec<(&'static str, Vec<usize>)> = Vec::new();
+        for (idx, issue) in issues.iter().enumerate() {
+            if check_issue_severity(issue) != sev {
+                continue;
+            }
+            let cat = check_issue_category(issue);
+            if let Some((_, idxs)) = by_cat.iter_mut().find(|(c, _)| *c == cat) {
+                idxs.push(idx);
+            } else {
+                by_cat.push((cat, vec![idx]));
+            }
+        }
+        if by_cat.is_empty() {
+            None
+        } else {
+            Some((sev, by_cat))
+        }
+    })
+    .collect()
+}
+
 /// Group checkbox for a severity/category: toggles all deletable indices; indeterminate when partial.
 /// Returns `Some(new_on)` when the user clicked; `None` if no deletable rows or unchanged.
 fn check_group_checkbox(
     ui: &mut egui::Ui,
     window: Option<&CheckResultsWindow>,
     idxs: &[usize],
-    out_dir: &Path,
 ) -> Option<bool> {
     let Some(w) = window else {
         return None;
@@ -10997,7 +11028,7 @@ fn check_group_checkbox(
     let deletable: Vec<usize> = idxs
         .iter()
         .copied()
-        .filter(|&idx| issue_has_deletable_output(out_dir, &w.issues[idx]))
+        .filter(|&idx| w.rows.get(idx).is_some_and(|r| r.deletable))
         .collect();
     // Medium (“Missing from output”) has nothing on disk to purge; still show a disabled checkbox so High/Medium/Low headers stay aligned.
     if deletable.is_empty() {
