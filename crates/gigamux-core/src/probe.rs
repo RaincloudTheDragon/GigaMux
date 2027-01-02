@@ -246,7 +246,12 @@ pub fn pix_fmt_chip_tag(pix: &str) -> Option<String> {
 }
 
 /// Minimum duration for peak÷avg to mean anything (1s peak buckets need several samples).
-const RATE_MODE_MIN_DURATION_S: f64 = 3.0;
+pub const RATE_MODE_MIN_DURATION_S: f64 = 3.0;
+
+/// True when the clip is shorter than the CBR/VBR peak÷avg heuristic can judge.
+pub fn rate_mode_too_short(duration_s: f64) -> bool {
+    duration_s > 0.0 && duration_s < RATE_MODE_MIN_DURATION_S
+}
 
 /// Peak may sit this far above avg and still count as CBR (OBS/NVENC CBR VBV overshoot).
 const RATE_MODE_CBR_PEAK_RATIO: f32 = 1.35;

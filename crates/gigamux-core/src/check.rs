@@ -10,7 +10,7 @@ use crate::chunk::{
     choose_fps_f64, chunk_deliver_stem, chunk_frame_range, estimate_total_frames, fps_rates_agree,
     parse_chunk_filename, parse_fps, vfr_chunk_duration_s,
 };
-use crate::probe::{file_info, video_has_alpha, video_packet_pts_times};
+use crate::probe::{file_info, rate_mode_too_short, video_has_alpha, video_packet_pts_times};
 use crate::targets::{pair_stem, OutputTargets, TestBatch};
 
 /// Containers accepted as encode *inputs* (probe + list). Keep broad — disk wins over allowlist nostalgia.
@@ -1339,6 +1339,15 @@ fn check_pair_soft_warnings(input_info: &Value, output_info: &Value) -> Vec<Stri
     out
 }
 
+/// Check issue when peak÷avg cannot tell CBR from VBR because the clip is under [`crate::probe::RATE_MODE_MIN_DURATION_S`].
+const RATE_MODE_SHORT_MSG: &str = "unable to determine CBR or VBR because the video is too short";
+
+/// Some(message) when this probe's video duration is too short for the CBR/VBR heuristic.
+fn rate_mode_short_message(info: &Value) -> Option<&'static str> {
+    let dur = video_stream_duration(info).or_else(|| format_duration(info))?;
+    rate_mode_too_short(dur).then_some(RATE_MODE_SHORT_MSG)
+}
+
 /// Check input/output pairs under the two folders against `slots`.
 /// Non-test: one `(None, targets)` entry. Test mode: `(Some(TestN), targets)` per active batch.
 /// `only_stems`: when set, only pairs whose [`check_pair_stem`] is in the set (UI selection); `None` = whole folders.
@@ -1369,6 +1378,8 @@ pub fn run_check(
 
     let mut report = CheckReport::default();
     let mut input_meta: HashMap<String, Value> = HashMap::new();
+    // Outputs already probed in the pair loop, so the leftover pass does not ffprobe them again.
+    let mut probed_outputs: HashSet<String> = HashSet::new();
     // Decodable duration when HEVC tags over-claim past a dead tail (one decode per input).
     let mut input_effective_dur: HashMap<String, f64> = HashMap::new();
 
@@ -1408,6 +1419,14 @@ pub fn run_check(
                         });
                     }
                     None => {}
+                }
+                // Short clips cannot support the peak÷avg CBR/VBR call; report that instead of a guessed mode.
+                if let Some(msg) = rate_mode_short_message(&info) {
+                    report.issues.push(CheckIssue {
+                        input: Some(inf.clone()),
+                        output: None,
+                        message: msg.into(),
+                    });
                 }
                 input_meta.insert(inf.clone(), info);
             }
@@ -1534,24 +1553,40 @@ pub fn run_check(
         let out_path = output_dir.join(&outp);
         let input_eff = input_effective_dur.get(&inf).copied();
         match file_info(&out_path) {
-            Ok(out_info) => match check_pair_inner(&out_path, &info, &out_info, slot, input_eff) {
-                None => {
-                    report.ok_pairs += 1;
-                    // Soft WARN only (Low severity / not default-purge); farm final ignores these.
-                    for msg in check_pair_soft_warnings(&info, &out_info) {
+            Ok(out_info) => {
+                probed_outputs.insert(outp.clone());
+                // Same short-clip CBR/VBR limit as the input path; emit once even when several slots share the file.
+                if let Some(msg) = rate_mode_short_message(&out_info) {
+                    let already = report.issues.iter().any(|issue| {
+                        issue.output.as_deref() == Some(outp.as_str()) && issue.message == msg
+                    });
+                    if !already {
                         report.issues.push(CheckIssue {
                             input: Some(inf.clone()),
                             output: Some(outp.clone()),
-                            message: msg,
+                            message: msg.into(),
                         });
                     }
                 }
-                Some(msg) => report.issues.push(CheckIssue {
-                    input: Some(inf),
-                    output: Some(outp),
-                    message: msg,
-                }),
-            },
+                match check_pair_inner(&out_path, &info, &out_info, slot, input_eff) {
+                    None => {
+                        report.ok_pairs += 1;
+                        // Soft WARN only (Low severity / not default-purge); farm final ignores these.
+                        for msg in check_pair_soft_warnings(&info, &out_info) {
+                            report.issues.push(CheckIssue {
+                                input: Some(inf.clone()),
+                                output: Some(outp.clone()),
+                                message: msg,
+                            });
+                        }
+                    }
+                    Some(msg) => report.issues.push(CheckIssue {
+                        input: Some(inf),
+                        output: Some(outp),
+                        message: msg,
+                    }),
+                }
+            }
             Err(e) => report.issues.push(CheckIssue {
                 input: Some(inf),
                 output: Some(outp),
@@ -1560,12 +1595,36 @@ pub fn run_check(
         }
     }
 
+    // Outputs with no paired input still get the same short-clip CBR/VBR status.
+    for outf in &output_files {
+        // Farm chunk/plane leftovers are not delivers; pair Check already healthchecks those slices.
+        if probed_outputs.contains(outf)
+            || is_chunk_filename(outf)
+            || is_hybrid_plane_filename(outf)
+        {
+            continue;
+        }
+        let out_path = output_dir.join(outf);
+        let Ok(out_info) = file_info(&out_path) else {
+            continue;
+        };
+        if let Some(msg) = rate_mode_short_message(&out_info) {
+            report.issues.push(CheckIssue {
+                input: None,
+                output: Some(outf.clone()),
+                message: msg.into(),
+            });
+        }
+    }
+
     Ok(report)
 }
 
 /// Output exists on disk with no matching input stem (`Missing from input`).
 pub fn is_orphan_output_issue(issue: &CheckIssue) -> bool {
-    issue.input.is_none() && issue.output.is_some()
+    issue.input.is_none()
+        && issue.output.is_some()
+        && issue.message.starts_with("Missing from input")
 }
 
 /// Target codec differs from current prefs (file is intact; not a delete candidate).
@@ -1606,7 +1665,9 @@ pub fn check_issue_severity(issue: &CheckIssue) -> CheckSeverity {
         || issue.message.starts_with("Inconclusive input-tail seek:")
     {
         CheckSeverity::Low
-    } else if issue.message.starts_with("Missing from output") {
+    } else if issue.message.starts_with("Missing from output")
+        || issue.message == RATE_MODE_SHORT_MSG
+    {
         CheckSeverity::Medium
     } else {
         CheckSeverity::High
@@ -1642,6 +1703,8 @@ pub fn check_issue_category(issue: &CheckIssue) -> &'static str {
         "Input bitstream tail"
     } else if m.starts_with("Inconclusive input-tail seek") {
         "Inconclusive input-tail seek"
+    } else if m == RATE_MODE_SHORT_MSG {
+        "CBR/VBR undetermined"
     } else if m.starts_with("Input probe") {
         "Input probe failed"
     } else if m.starts_with("Output file error") {
@@ -2042,6 +2105,22 @@ frame=  10649 fps=145 q=18.0 Lsize=  1KiB\n";
         let skewed = video_info("20/1", "20/1", "28973", "1436.767");
         assert!(video_uses_timestamp_duration(&skewed));
         assert!((video_stream_duration(&skewed).unwrap() - 1436.767).abs() < 1e-9);
+    }
+
+    #[test]
+    fn short_clip_reports_cbr_vbr_undetermined() {
+        // 1.87s is under the 3s peak÷avg floor, so CBR/VBR cannot be judged.
+        let short = video_info("60/1", "60/1", "112", "1.87");
+        assert_eq!(rate_mode_short_message(&short), Some(RATE_MODE_SHORT_MSG));
+        let long = video_info("60/1", "60/1", "600", "10.0");
+        assert_eq!(rate_mode_short_message(&long), None);
+        let issue = CheckIssue {
+            input: Some("clip.mp4".into()),
+            output: None,
+            message: RATE_MODE_SHORT_MSG.into(),
+        };
+        assert_eq!(check_issue_severity(&issue), CheckSeverity::Medium);
+        assert_eq!(check_issue_category(&issue), "CBR/VBR undetermined");
     }
 
     #[test]
